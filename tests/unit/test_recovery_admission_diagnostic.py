@@ -1,7 +1,7 @@
 import io
 import json
 import pytest
-from scripts.diagnose_recovery_admission import diagnose
+from scripts.diagnose_recovery_admission import DIAGNOSTIC_USER_AGENT, diagnose
 
 KEY = "daily-market-data:2026-11-27:reconcile:v1"
 
@@ -10,17 +10,19 @@ class Response(io.BytesIO):
     code = 200
 
 
-def test_two_gets_no_secrets_or_execution_authority():
+@pytest.mark.parametrize("ua_headers", [{}, {"user-agent": "Python-urllib/3.14"}])
+def test_two_gets_no_secrets_or_execution_authority(ua_headers):
     calls = []
     class Opener:
         def open(self, request, timeout):
             assert request.method == "GET" and request.data is None and timeout == 20
+            assert request.get_header("User-agent") == DIAGNOSTIC_USER_AGENT
             calls.append(request.full_url)
             value = ({"runKey": KEY, "status": "BLOCKED_QUALITY", "secret": "hidden"}
                      if len(calls) == 1 else {"contract": "flow-budget-diagnostic-v1",
                      "executionAllowed": False, "evidenceReady": False, "held": {"d1RowsRead": 10}})
             return Response(json.dumps(value).encode())
-    result = diagnose(KEY, {"Authorization": "Bearer fixture"}, Opener())
+    result = diagnose(KEY, {"Authorization": "Bearer fixture", **ua_headers}, Opener())
     assert len(calls) == 2 and result["executionAllowed"] is False
     assert result["budget"]["evidenceReady"] is False
     assert "hidden" not in json.dumps(result)

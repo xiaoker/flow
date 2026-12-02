@@ -7,6 +7,15 @@ R2, D1, release, or receipt evidence.
 
 ## Current stage
 
+### 2026-12-02: descriptive diagnostic client User-Agent
+
+- Latest main is `7d49fa9` (PR #271 merged); no open PR was found. The former uncommitted temporary worktree was removed outside this task. Repair was reconstructed in `/private/tmp/flow-diagnostic-ua-20261202`, branch `codex/diagnostic-ua-20261202`; original dirty workspace and protected files remain untouched.
+- Exact Cloudflare Security Event for diagnostic `46126257990` identifies Browser Integrity Check blocking `Python-urllib/3.14`, Ray `a618052778804840-MSP`, at November28 08:32:06 UTC. Set a descriptive application User-Agent on both diagnostic GETs, replacing case-insensitive caller variants. Do not weaken Access/BIC or rotate credentials. Authentication, two-GET bound, no redirects/retries, timeout, size limits and fail-closed rules remain unchanged.
+- Focused regression passed14 cases (absent and caller-supplied UA); Web lint and npm test/build passed295 cases. Complete Python regression exited0 on this reconstructed implementation with loopback fixture access; the added parameterized test also passed separately after collection. Logs: `/private/tmp/flow-ua-{python,web,lint}-20261202.log`. Existing duplicate-ZIP fixture warning only; no assertions weakened.
+- User authorized one PR and necessary CI, not merge/deployment or a live diagnostic retry. Script/test/index changes do not match automatic Worker deployment filters; no migration. Local credentials are absent; any later authorized live verification must use the existing workflow and GitHub secrets. No production write, collection, recovery, flag or pointer change occurred. Product/data recovery remains unverified.
+
+### Previous handoff (historical)
+
 ### 2026-11-28: safe diagnostic HTTP failure metadata (local validation)
 
 - PR #270 merged at `914894d`; Worker deployment `46112976322` succeeded, with no pending migration. The single authorized diagnostic `46113498780` failed with HTTP403 before producing status/budget evidence; it has not been retried. No recovery, collection, flag or pointer change was performed.

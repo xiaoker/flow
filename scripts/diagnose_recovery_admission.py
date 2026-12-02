@@ -6,6 +6,7 @@ from urllib.parse import quote
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError
 
+DIAGNOSTIC_USER_AGENT = "flow-recovery-admission-diagnostic/1.0 (+https://github.com/xiaoker/flow)"
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
@@ -21,6 +22,8 @@ def diagnose(run_key, headers, opener=None):
         raise ValueError("invalid_credentials")
     opener = opener or build_opener(NoRedirect())
     base = "https://flow.xiaoker.com/api/v1/admin/pipeline-window/"
+    headers = {key: value for key, value in headers.items() if key.lower() != "user-agent"}
+    headers["User-Agent"] = DIAGNOSTIC_USER_AGENT
     results = {"executionAllowed": False}
     for name, path in (("pipeline", "status?runKey=" + quote(run_key, safe="")),
                        ("budget", "budget?operation=diagnostic_summary")):
