@@ -3,6 +3,10 @@ name: SZSE single archive staging
 on:
   workflow_dispatch:
     inputs:
+      exact_source_manifest:
+        description: "Optional bounded source-only manifest; empty preserves the pinned legacy mode. No credentials."
+        type: string
+        default: ""
       verify_only:
         description: "Read back the pinned production partition only; never import"
         type: boolean
@@ -29,8 +33,31 @@ jobs:
       NORMALIZED_SHA: 68ae8f780c83d0877b105641aab991d56f5dff9c226636390bb2b11c487afc9c
       TARGET: "2026-10-14"
     steps:
+      - name: Checkout exact source staging helper
+        if: inputs.exact_source_manifest != ''
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+      - name: Validate or apply exact source-only staging
+        if: inputs.exact_source_manifest != ''
+        env:
+          EXACT_SOURCE_MANIFEST: ${{ inputs.exact_source_manifest }}
+          CONFIRM: ${{ inputs.confirm_apply }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
+          STAGING_GET_URL: ${{ secrets.FLOW_SZSE_STAGING_GET_URL }}
+          INGEST: ${{ secrets.FLOW_INGEST_API_KEY }}
+          ACCESS_ID: ${{ secrets.FLOW_CF_ACCESS_CLIENT_ID }}
+          ACCESS_SECRET: ${{ secrets.FLOW_CF_ACCESS_CLIENT_SECRET }}
+          PYTHONPATH: src:.
+        run: python3 scripts/import_exact_source_bundle.py --output "$RUNNER_TEMP/exact-source-report.json"
+      - name: Preserve exact source result
+        if: always() && inputs.exact_source_manifest != ''
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: exact-source-result-${{ github.run_id }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/exact-source-report.json
       - name: Fetch and validate one private staging object
-        if: inputs.verify_only != true
+        if: inputs.exact_source_manifest == '' && inputs.verify_only != true
         env:
           STAGING_GET_URL: ${{ secrets.FLOW_SZSE_STAGING_GET_URL }}
           CONFIRM: ${{ inputs.confirm_apply }}
@@ -108,7 +135,7 @@ jobs:
           ' "$file" >/dev/null
           echo "Pinned one-partition payload verified"
       - name: Submit once and verify exact indexed bytes
-        if: inputs.verify_only != true && inputs.confirm_apply != ''
+        if: inputs.exact_source_manifest == '' && inputs.verify_only != true && inputs.confirm_apply != ''
         env:
           INGEST: ${{ secrets.FLOW_INGEST_API_KEY }}
           ACCESS_ID: ${{ secrets.FLOW_CF_ACCESS_CLIENT_ID }}
@@ -135,7 +162,7 @@ jobs:
           echo "$NORMALIZED_SHA  $csv" | sha256sum -c --status
           echo "Archive acknowledged and indexed readback SHA-256 verified"
       - name: Verify existing production partition only
-        if: inputs.verify_only == true
+        if: inputs.exact_source_manifest == '' && inputs.verify_only == true
         env:
           CONFIRM: ${{ inputs.confirm_apply }}
           INGEST: ${{ secrets.FLOW_INGEST_API_KEY }}

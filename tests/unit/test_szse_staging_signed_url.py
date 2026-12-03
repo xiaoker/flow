@@ -108,11 +108,11 @@ def test_staging_large_http_error_body_is_not_parsed(tmp_path):
 
 def test_verify_only_isolated_from_staging_and_import():
     source = WORKFLOW.read_text()
-    assert "if: inputs.verify_only != true && inputs.confirm_apply != ''" in source
+    assert "if: inputs.exact_source_manifest == '' && inputs.verify_only != true && inputs.confirm_apply != ''" in source
     staging = source.split("- name: Fetch and validate one private staging object", 1)[1]
-    assert staging.lstrip().startswith("if: inputs.verify_only != true")
+    assert staging.lstrip().startswith("if: inputs.exact_source_manifest == '' && inputs.verify_only != true")
     step = source.split("- name: Verify existing production partition only", 1)[1]
-    assert "if: inputs.verify_only == true" in step
+    assert "if: inputs.exact_source_manifest == '' && inputs.verify_only == true" in step
     assert 'test -z "$CONFIRM"' in step
     assert "--request GET" in step
     assert "--retry" not in step and "--location" not in step
