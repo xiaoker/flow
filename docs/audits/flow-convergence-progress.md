@@ -7,6 +7,16 @@ R2, D1, release, or receipt evidence.
 
 ## Current stage
 
+### 2026-12-03: exact source-only staging entry (local, not production)
+
+- PR273 merged as4a23968. Authorized capture continuation finished once:754 new requests,30 verified parent-cache responses; cumulative841 requests within1000. Observed bytes3045892 plus6MB unknown reserve remain recorded, not zeroed. November20 SSE has927 rows; November20/23/24 SZSE each781 rows. No production import or publication occurred.
+- Issuer listing announcement for158088 proves listing2026-11-26, while fund contract took effect2026-11-18. Its empty responses on the three earlier target dates are not replaced with zeros; listing applicability must not be misrepresented as fund nonexistence. Primary issuer evidence retained locally in flow-158088-listing-announcement.docx, SHA81c07ebb57aa6a2cfc4e43b8e8b91a6fd14f899cce3f02ab796806965e59b487.
+- Native source-only bundle: four slots,1037502 bytes, SHA890a7b866ee4e5aa9eb4ce6dda2ccd784d7b40e842540f0dd966b2307b11c802. Local actual Worker/SQLite fixture accepted four POSTs plus four exact indexed GETs, with16 R2 puts/4 gets/8 heads and zero active-pointer changes. This is offline integration evidence, not production restoration. Inputs and reports are under /private/tmp/flow-four-slot-package-20261203 and flow-four-slot-entry-local-report-20261203.json.
+- Current isolated worktree /private/tmp/flow-exact-source-import-20261203 extends the existing manual staging workflow with an opt-in exact manifest. Default October14 behavior stays isolated and unchanged. New helper binds payload/slot hashes, dates, row identities, maximum4 slots and24-hour expiry; no redirects/retries, no finalize/activation, maximum4 POST+4 GET plus one staging download. Lost POST response remains UNKNOWN; existing report refuses implicit rerun. No new auth, workflow platform, migration or Worker path.
+- Web lint and npm test/build passed295 tests; complete Python regression exited0, and focused new/legacy staging regression passed34 cases including real loopback HTTP bounds/redirect/error handling. Logs: /private/tmp/flow-exact-import-{python-final,related-final,web,lint}.log. No push/PR/CI yet. Next permitted action: request one PR/necessary CI authorization. Merge, production staging upload, secret update and import require their own bounded authorization; current-day telemetry is not established by expired December2 observations. Existing budget UNKNOWN occupancy is preserved. Original workspace and protected paths remain untouched.
+
+### Previous handoff (historical)
+
 ### 2026-12-03: bounded historical ETF capture, parent-cache reuse (local)
 
 - PR272 merged as5911aa3; diagnostics46876220391/46884082301 passed. The latter proves December2 reconcile task is bound toNovember30, attempt2, storedRUNNING with expired lease; confirmedDecember1 artifact15562200229 failed target binding409. Preserve old target. November30 dashboard/penetration activation receipts fromPublisher46715832890 are activated; actual long-period share values remain null. No data recovery is claimed by activation or selectable-period metadata.
