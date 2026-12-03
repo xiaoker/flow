@@ -11,6 +11,39 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPOSITORY_ROOT / ".github/workflows"
 
 
+def _rolling_prepare_shell():
+    workflow = (WORKFLOWS / "pipeline-executor-candidate.yml").read_text()
+    block = workflow.split("      - name: Prepare retained rolling proof without execution authority\n", 1)[1].split("      - name:", 1)[0]
+    return workflow, block, textwrap.dedent(block.split("        run: |\n", 1)[1])
+
+
+def test_readonly_rolling_mode_is_isolated_from_executor_and_authority():
+    workflow, block, script = _rolling_prepare_shell()
+    assert "inputs.execution_mode == 'rolling-prepare'" in block
+    executor = workflow.split("      - name: Run the shared candidate executor", 1)[1]
+    assert "inputs.execution_mode != 'rolling-prepare'" in executor.split("shell:", 1)[0]
+    assert "--input-bindings" in script and "--bootstrap" in script
+    assert ".archiveReadRequests <= 44" in script
+    assert ".responseBytes <= 32000000" in script
+    assert ".d1RowsWritten == 0" in script
+    assert "--recovery-plan" not in script
+    for forbidden in ("workflow run", "dispatches", "pipeline_preparation", "--run-candidate", "history-import", "active-release"):
+        assert forbidden not in script
+    assert subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True).returncode == 0
+
+
+@pytest.mark.parametrize("run_id", ["", "../1", "1;touch BAD", "$(touch BAD)", "1\n2", "1234567890123"])
+def test_readonly_rolling_rejects_unsafe_run_before_network(tmp_path, run_id):
+    _, _, script = _rolling_prepare_shell()
+    stub = 'gh() { touch NETWORK; return 99; }; export -f gh\n'
+    result = subprocess.run(["bash", "-c", stub + script], cwd=tmp_path,
+        env={**os.environ, "SOURCE_RUN_ID": run_id, "RUNNER_TEMP": str(tmp_path), "INPUT_BINDINGS": "{}"},
+        text=True, capture_output=True, timeout=5)
+    assert result.returncode != 0
+    assert not (tmp_path / "NETWORK").exists()
+    assert not (tmp_path / "BAD").exists()
+
+
 @pytest.mark.parametrize("mode", ["ordinary", "recovery_dashboard", "recovery_full", "unknown", "bad_report"])
 def test_publisher_actual_build_shell_isolates_only_typed_pressure_block(tmp_path, mode):
     workflow = (WORKFLOWS / "market-data-publish.yml").read_text()

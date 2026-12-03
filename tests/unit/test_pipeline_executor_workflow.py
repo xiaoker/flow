@@ -61,7 +61,7 @@ def test_manual_entry_shell_blocks_parse_and_do_not_interpolate_inputs() -> None
     blocks = re.findall(r"(?m)^        run: \|\n((?:          [^\n]*\n|\n)+)", workflow)
     # Include the explicit preparation guard and the one-shot authority entry;
     # every shell block still receives syntax and input-boundary validation.
-    assert len(blocks) == 6
+    assert len(blocks) == 7
     for block in blocks:
         script = textwrap.dedent(block)
         assert "${{" not in script  # Untrusted declarations cross environment only.
@@ -72,7 +72,7 @@ def test_manual_entry_shell_blocks_parse_and_do_not_interpolate_inputs() -> None
 def test_archive_verification_mode_is_main_only_exact_bounded_and_cannot_execute_candidate() -> None:
     workflow = (ROOT / ".github/workflows/pipeline-executor-candidate.yml").read_text()
     assert "- archive-verify" in workflow
-    assert "inputs.execution_mode != 'archive-verify') || github.ref == 'refs/heads/main'" in workflow
+    assert "inputs.execution_mode != 'archive-verify' && inputs.execution_mode != 'rolling-prepare') || github.ref == 'refs/heads/main'" in workflow
     assert "if: ${{ inputs.execution_mode == 'archive-verify' }}" in workflow
     assert "inputs.preparation_json == '' && inputs.execution_mode != 'archive-verify'" in workflow
     assert "if: ${{ inputs.execution_mode == 'candidate' }}" in workflow

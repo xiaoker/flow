@@ -14,6 +14,7 @@ on:
           - dry-run
           - candidate
           - archive-verify
+          - rolling-prepare
       request_json:
         description: Non-secret execution request; archive-verify accepts exact refs or one bounded ETF date candidate request; never enter credentials
         type: string
@@ -61,7 +62,7 @@ concurrency:
 
 jobs:
   entry:
-    if: ${{ (inputs.execution_mode != 'candidate' && inputs.execution_mode != 'archive-verify') || github.ref == 'refs/heads/main' }}
+    if: ${{ (inputs.execution_mode != 'candidate' && inputs.execution_mode != 'archive-verify' && inputs.execution_mode != 'rolling-prepare') || github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -175,6 +176,41 @@ jobs:
             --destination "$RUNNER_TEMP/flow-pipeline-source" \
             --artifact-id "$SOURCE_ARTIFACT_ID" --source-run-id "$SOURCE_RUN_ID"
 
+      - name: Prepare retained rolling proof without execution authority
+        if: ${{ inputs.execution_mode == 'rolling-prepare' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          INPUT_BINDINGS: ${{ inputs.request_json }}
+          FLOW_INGEST_API_KEY: ${{ secrets.FLOW_INGEST_API_KEY }}
+          FLOW_CF_ACCESS_CLIENT_ID: ${{ secrets.FLOW_CF_ACCESS_CLIENT_ID }}
+          FLOW_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOW_CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]{1,12}$ ]]
+          root="$RUNNER_TEMP/flow-rolling-readonly"
+          mkdir -p "$root" "$RUNNER_TEMP/flow-pipeline-candidate"
+          printf '%s' "$INPUT_BINDINGS" > "$root/input-bindings.json"
+          name="market-data-${SOURCE_RUN_ID}"
+          metadata="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}/artifacts")"
+          printf '%s' "$metadata" \
+            | jq -e --arg name "$name" '[.artifacts[] | select(.name == $name and
+                .expired == false and .size_in_bytes > 0 and .size_in_bytes <= 40000000)] | length == 1' >/dev/null
+          artifact_id="$(printf '%s' "$metadata" | jq -r --arg name "$name" '.artifacts[] | select(.name == $name) | .id')"
+          PYTHONPATH=src:. python scripts/download_rolling_inputs.py --run-id "$SOURCE_RUN_ID" \
+            --artifact-id "$artifact_id" --binding "$root/input-bindings.json" --output "$root/source"
+          PYTHONPATH=src:. python scripts/prepare_rolling_etf_publication.py \
+            --snapshot "$root/source/dashboard-snapshot.json" \
+            --manifest "$root/source/reports/phase0/latest-manifest.json" \
+            --history-bundle "$root/source/history-bundle.json" \
+            --input-bindings "$root/input-bindings.json" --bootstrap \
+            --output "$RUNNER_TEMP/flow-pipeline-candidate/rolling-prepared" \
+            --report "$RUNNER_TEMP/flow-pipeline-candidate/rolling-preparation.json"
+          jq -e '.status == "READY" and .archiveReadRequests <= 44 and
+            .responseBytes <= 32000000 and .d1RowsWritten == 0' \
+            "$RUNNER_TEMP/flow-pipeline-candidate/rolling-preparation.json" >/dev/null
+
       - name: Prepare the actual declared dry-run request (no network)
         if: ${{ inputs.execution_mode == 'dry-run' && inputs.request_json != '' }}
         env:
@@ -199,7 +235,7 @@ jobs:
             --output "$RUNNER_TEMP/flow-pipeline-candidate/preparation.json"
 
       - name: Run the shared candidate executor
-        if: ${{ inputs.preparation_json == '' && inputs.execution_mode != 'archive-verify' }}
+        if: ${{ inputs.preparation_json == '' && inputs.execution_mode != 'archive-verify' && inputs.execution_mode != 'rolling-prepare' }}
         shell: bash
         env:
           EXECUTION_MODE: ${{ inputs.execution_mode || 'fixture' }}
@@ -272,4 +308,6 @@ jobs:
             ${{ runner.temp }}/flow-pipeline-candidate/state/intent.sqlite
             ${{ runner.temp }}/flow-pipeline-candidate/archive-verified-recipe.json
             ${{ runner.temp }}/flow-pipeline-candidate/etf-archive-verification.json
+            ${{ runner.temp }}/flow-pipeline-candidate/rolling-preparation.json
+            ${{ runner.temp }}/flow-pipeline-candidate/rolling-prepared/**
             ${{ runner.temp }}/flow-pipeline-candidate/raw-source-evidence/
