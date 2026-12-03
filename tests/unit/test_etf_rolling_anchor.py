@@ -10,6 +10,42 @@ from trading_desk.etf_rolling_refs import decode_daily_cache, encode_daily_cache
 from trading_desk.etf_rolling_refs import build_rolling_candidate
 from trading_desk.etf_rolling_refs import pack_rolling_checkpoint, unpack_rolling_checkpoint
 from trading_desk.read_models import canonical_json_bytes
+
+
+def test_archive_limit_rejects_45th_read_before_transport(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    import scripts.prepare_rolling_etf_publication as entry
+    import trading_desk.bounded_http as bounded
+    calls = []
+    class Exchange:
+        def __init__(self, session):
+            pass
+        def request(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return SimpleNamespace(status=404, content=b"", headers={})
+    monkeypatch.setattr(bounded, "BoundedHTTPExchange", Exchange)
+    monkeypatch.setattr("trading_desk.http.build_session", lambda _: object())
+    monkeypatch.setattr(entry, "candidate_credentials", lambda _: {
+        "ingest_key": "fixture", "access_client_id": "fixture", "access_client_secret": "fixture"})
+    def prepare(snapshot, manifest, bundle, *, exchange, **kwargs):
+        for _ in range(45):
+            exchange.request("GET", "https://flow.xiaoker.com/api/v1/admin/history-artifact")
+        pytest.fail("45th archive request was permitted")
+    monkeypatch.setattr(entry, "prepare", prepare)
+    argv = ["prepare"]
+    for name, value in (("snapshot", {"asOf": "2026-12-01", "publication": {"status": "confirmed"}}),
+                        ("manifest", {}), ("history-bundle", {})):
+        path = tmp_path / (name + ".json")
+        path.write_text(json.dumps(value))
+        argv += ["--" + name, str(path)]
+    report = tmp_path / "report.json"
+    monkeypatch.setattr(sys, "argv", argv + ["--bootstrap", "--output", str(tmp_path / "output"), "--report", str(report)])
+    entry.main()
+    result = json.loads(report.read_text())
+    assert len(calls) == result["archiveReadRequests"] == result["workerRequests"] == 44
+    assert result["status"] == "UNAVAILABLE" and result["reason"] == "rolling_read_archive_limit"
+    assert not (tmp_path / "output").exists()
 from trading_desk.etf_rolling_refs import validate_published_checkpoint_ref
 from trading_desk.etf_rolling_refs import resolve_rolling_binding
 
@@ -772,8 +808,9 @@ def test_period_windows_roll_without_cash_or_compressing_missing_sessions():
         )
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("asymmetric", [False, True])
-def test_initial_rolling_checkpoint_bootstrap_uses_official_dates_and_exact_archives(asymmetric):
+def test_initial_rolling_checkpoint_bootstrap_uses_official_dates_and_exact_archives(asymmetric, legacy):
     import base64
     from types import SimpleNamespace
     from scripts.prepare_rolling_etf_publication import (
@@ -847,6 +884,17 @@ def test_initial_rolling_checkpoint_bootstrap_uses_official_dates_and_exact_arch
             source, day = params["source"], params["date"]
             assert params.get("indexed") == "1" or params.get("selection") == "indexed-or-single"
             raw_sha, digest, key, content = sources[source, day]
+            if params.get("indexed") == "1":
+                # A later observation may move the mutable pointer. The
+                # retained bundle must still select its exact original key.
+                pinned = sha256(f"{raw_sha}:{digest}".encode()).hexdigest()
+                if legacy and source == "sse" and day == current_dates[0]:
+                    if params.get("revision") == pinned:
+                        return SimpleNamespace(status=404, content=b"", headers={})
+                    assert params.get("revision") == raw_sha
+                    key = f"market-data/normalized/{source}/etf_scale/{day}/{raw_sha}/data.csv"
+                else:
+                    assert params.get("revision") == pinned
             headers = {"X-Flow-Normalized-Key": key, "X-Flow-Normalized-Sha256": digest,
                 "X-Flow-Trade-Date": day}
             if params.get("indexed") == "1":
@@ -870,9 +918,9 @@ def test_initial_rolling_checkpoint_bootstrap_uses_official_dates_and_exact_arch
         "archiveReadRequests": MAX_INITIAL_ROLLING_ARCHIVE_READS,
         "calendarSource": OFFICIAL_MARGIN_DATES_SOURCE}
     archive_reads = [params for url, params in archive.calls if url.endswith("/history-artifact")]
-    assert len(archive_reads) == MAX_INITIAL_ROLLING_ARCHIVE_READS
+    assert len(archive_reads) == MAX_INITIAL_ROLLING_ARCHIVE_READS + int(legacy)
     expected_indexed = 4 if asymmetric else 6
-    assert len([params for params in archive_reads if params.get("indexed") == "1"]) == expected_indexed
+    assert len([params for params in archive_reads if params.get("indexed") == "1"]) == expected_indexed + int(legacy)
     assert len([params for params in archive_reads if params.get("indexed") != "1"]) == 44 - expected_indexed
     if asymmetric:
         assert all(p.get("indexed") != "1" for p in archive_reads
