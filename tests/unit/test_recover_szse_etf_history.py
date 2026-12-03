@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import sys
 from pathlib import Path
 
@@ -8,6 +9,95 @@ import pytest
 
 from scripts import recover_szse_etf_history as history
 from scripts.recover_szse_etf_history import RequestBudget
+
+
+def parent_fixture(tmp_path):
+    root = tmp_path / "parent"
+    root.mkdir(); (root / "responses").mkdir()
+    dates = ["2026-11-20", "2026-11-23", "2026-11-24"]
+    history._cache_contract(root, ["159000", "159001"], dates)
+    body = {"request": {"code": "159000", "start": dates[0], "end": dates[-1]},
+            "source_url": history.REPORT_URL, "response": [{"data": []}]}
+    path = root / "responses/159000.json"
+    path.write_text(json.dumps(body))
+    index = tmp_path / "parent-index.json"
+    index.write_text(json.dumps({"contractSha256": hashlib.sha256((root / "cache-contract.json").read_bytes()).hexdigest(),
+        "responses": {"159000": hashlib.sha256(path.read_bytes()).hexdigest()}}))
+    return root, index, dates, body
+
+
+def test_parent_subset_reuse_is_read_only_and_metered(tmp_path):
+    root, index, dates, body = parent_fixture(tmp_path)
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    budget = RequestBudget(1, 0)
+    # A historical output universe may include delisted codes absent from the
+    # parent's current list; only reused identities must belong to both sets.
+    assert history._load_parent_cache(root, index, ["159000", "159002"], dates, budget) == {"159000": body}
+    assert budget.request_count == 0 and budget.cached_bytes > 0
+    assert before == {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_parent_output_overlap_rejected_before_writes(tmp_path, monkeypatch, nested):
+    parent, _, _, _ = parent_fixture(tmp_path)
+    output = parent / "child" if nested else parent
+    before = {str(p): p.read_bytes() for p in parent.rglob("*") if p.is_file()}
+    monkeypatch.setattr(sys, "argv", ["recover", "--output-root", str(output), "--parent-cache-root", str(parent)])
+    with pytest.raises(ValueError, match="separate_scoped_output"):
+        history.main()
+    assert before == {str(p): p.read_bytes() for p in parent.rglob("*") if p.is_file()}
+    assert not (parent / "child").exists()
+
+
+def test_full_capture_uses_parent_without_refetch_or_parent_mutation(tmp_path, monkeypatch):
+    parent, index, dates, body = parent_fixture(tmp_path)
+    codes = {str(159000+i): {"instrument_name": "ETF", "etf_type": "ETF"} for i in range(500)}
+    contract = json.loads((parent / "cache-contract.json").read_text())
+    contract["codes"] = sorted(codes)
+    (parent / "cache-contract.json").write_text(json.dumps(contract))
+    body["response"] = [{"data": [{"size_date": d, "current_size": "12.5", "security_short_name": "ETF"} for d in dates]}]
+    (parent / "responses/159000.json").write_text(json.dumps(body))
+    index.write_text(json.dumps({"contractSha256": hashlib.sha256((parent / "cache-contract.json").read_bytes()).hexdigest(),
+        "responses": {"159000": hashlib.sha256((parent / "responses/159000.json").read_bytes()).hexdigest()}}))
+    before = {p.relative_to(parent): p.read_bytes() for p in parent.rglob("*") if p.is_file()}
+    monkeypatch.setattr(history, "_load_code_overrides", lambda _: codes)
+    monkeypatch.setattr(history, "_current_list", lambda *a, **k: pytest.fail("scoped run must not list"))
+    calls = []
+    def fetch(code, start, end, *, budget):
+        assert code != "159000"
+        calls.append(code); attempt = budget.before_request(); budget.finish_response(attempt, 10)
+        return code, {**body, "request": {"code": code, "start": start, "end": end}}
+    monkeypatch.setattr(history, "_historical_response", fetch)
+    output = tmp_path / "child"
+    monkeypatch.setattr(sys, "argv", ["recover", "--dates", *dates, "--output-root", str(output),
+        "--parent-cache-root", str(parent), "--parent-cache-index", str(index),
+        "--workers", "1", "--min-interval", "0", "--max-requests", "499"])
+    history.main()
+    manifest = json.loads((output / "manifest.json").read_text())
+    assert len(calls) == manifest["requestCount"] == 499
+    assert manifest["parentCacheReuse"]["responseCount"] == 1 and len(manifest["artifacts"]) == 3
+    assert before == {p.relative_to(parent): p.read_bytes() for p in parent.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("fault", ["hash", "contract", "dates", "codes", "source", "symlink", "limit"])
+def test_parent_invalid_evidence_fails_without_network(tmp_path, fault):
+    root, index, dates, body = parent_fixture(tmp_path)
+    path = root / "responses/159000.json"
+    if fault == "hash": path.write_text("{}")
+    if fault == "contract": (root / "cache-contract.json").write_text("{}")
+    if fault == "dates": dates = ["2026-11-19", "2026-11-23", "2026-11-24"]
+    codes = ["159002"] if fault == "codes" else ["159000"]
+    if fault == "source":
+        body["source_url"] = "https://untrusted.example/"
+        path.write_text(json.dumps(body))
+        value = json.loads(index.read_text()); value["responses"]["159000"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        index.write_text(json.dumps(value))
+    if fault == "symlink":
+        moved = root / "original.json"; path.rename(moved); path.symlink_to(moved)
+    budget = RequestBudget(1, 0, max_total_cached_bytes=1) if fault == "limit" else RequestBudget(1, 0)
+    with pytest.raises((ValueError, RuntimeError)):
+        history._load_parent_cache(root, index, codes, dates, budget)
+    assert budget.request_count == 0
 
 
 def test_request_budget_counts_each_top_level_request_once() -> None:

@@ -453,13 +453,17 @@ def _exclusive_output_lock(root: Path):
 
 
 def _load_cached_history(path: Path, code: str, start: str, end: str, limit: int,
-                         *, budget: RequestBudget | None = None) -> dict[str, Any]:
+                         *, budget: RequestBudget | None = None,
+                         expected_sha256: str | None = None) -> dict[str, Any]:
     if path.is_symlink() or path.stat().st_size > limit * 2 + 4096:
         raise ValueError("historical_cache_size_or_path_invalid")
     size = path.stat().st_size
     if budget is not None:
         budget.account_cached_file(size)
-    value = json.loads(path.read_bytes())
+    raw = path.read_bytes()
+    if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("historical_parent_response_hash_mismatch")
+    value = json.loads(raw)
     if (not isinstance(value, dict) or value.get("request") != {"code": code, "start": start, "end": end}
             or value.get("source_url") not in {REPORT_URL, WWW_REPORT_URL}
             or not isinstance(value.get("response"), list)):
@@ -467,11 +471,57 @@ def _load_cached_history(path: Path, code: str, start: str, end: str, limit: int
     return value
 
 
+def _load_parent_cache(root: Path, index_path: Path, codes: list[str], dates: list[str],
+                       budget: RequestBudget) -> dict[str, dict[str, Any]]:
+    """Read pinned subset responses without copying or rewriting the parent."""
+    if root.is_symlink() or not root.is_dir() or index_path.is_symlink():
+        raise ValueError("historical_parent_path_invalid")
+    contract_path = root / "cache-contract.json"
+    response_root = root / "responses"
+    if contract_path.is_symlink() or response_root.is_symlink() or not response_root.is_dir():
+        raise ValueError("historical_parent_path_invalid")
+    if index_path.stat().st_size > 1_000_000 or contract_path.stat().st_size > 1_000_000:
+        raise ValueError("historical_parent_index_limit")
+    index = json.loads(index_path.read_bytes())
+    raw_contract = contract_path.read_bytes()
+    contract = json.loads(raw_contract)
+    if (not isinstance(index, dict) or set(index) != {"contractSha256", "responses"}
+            or index["contractSha256"] != hashlib.sha256(raw_contract).hexdigest()
+            or not isinstance(index["responses"], dict) or len(index["responses"]) > 2000
+            or not isinstance(contract, dict)
+            or contract.get("version") != "szse-history-cache-v1"
+            or contract.get("dates") != dates
+            or contract.get("start") != dates[0] or contract.get("end") != dates[-1]
+            or contract.get("officialUrls") != sorted([REPORT_URL, WWW_REPORT_URL])
+            or not isinstance(contract.get("codes"), list)):
+        raise ValueError("historical_parent_contract_mismatch")
+    responses = {}
+    for code, digest in sorted(index["responses"].items()):
+        if (not isinstance(code, str) or not CODE_RE.fullmatch(code) or code not in codes
+                or code not in contract["codes"]
+                or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+            raise ValueError("historical_parent_index_identity")
+        budget.remaining_seconds()
+        responses[code] = _load_cached_history(response_root / f"{code}.json", code,
+            dates[0], dates[-1], budget.max_response_bytes, budget=budget, expected_sha256=digest)
+    return responses
+
+
+def _validate_parent_output(parent: Path | None, output: Path) -> None:
+    if parent is not None:
+        root = parent.resolve()
+        if root == output or root in output.parents or output in root.parents:
+            raise ValueError("historical_parent_requires_separate_scoped_output")
+
+
 def _run_main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dates", nargs="+", required=True)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--code-overrides", type=Path)
+    parser.add_argument("--parent-cache-root", type=Path)
+    parser.add_argument("--parent-cache-index", type=Path,
+                        help="Pinned parent contract and exact response hashes; read-only reuse, not a retry grant")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--max-requests", type=int)
     parser.add_argument("--min-interval", type=float, default=0.5)
@@ -480,11 +530,14 @@ def _run_main() -> None:
     parser.add_argument("--max-total-response-bytes", type=int, default=100_000_000)
     parser.add_argument("--max-total-cached-bytes", type=int, default=100_000_000)
     args = parser.parse_args()
+    if bool(args.parent_cache_root) != bool(args.parent_cache_index):
+        parser.error("parent cache root and index must be supplied together")
     dates = sorted(set(args.dates))
     if not dates or any(not DATE_RE.fullmatch(value) for value in dates):
         raise ValueError("all dates must be ISO dates")
     start_date, end_date = dates[0], dates[-1]
     output_root = args.output_root.resolve()
+    _validate_parent_output(args.parent_cache_root, output_root)
     output_root.mkdir(parents=True, exist_ok=True)
     response_root = output_root / "responses"
     response_root.mkdir(parents=True, exist_ok=True)
@@ -497,6 +550,12 @@ def _run_main() -> None:
     budget._persist()
 
     overrides = _load_code_overrides(args.code_overrides)
+    parent_responses = {}
+    if args.parent_cache_root:
+        if len(overrides) < 500:
+            raise ValueError("historical_parent_requires_separate_scoped_output")
+        parent_responses = _load_parent_cache(args.parent_cache_root, args.parent_cache_index,
+                                             sorted(overrides), dates, budget)
     # A D1 export from the last known release is a safer and much cheaper
     # starting universe during recovery.  Only fall back to the paginated live
     # list when no substantial override set was supplied.
@@ -519,6 +578,8 @@ def _run_main() -> None:
         if cache.is_file():
             responses[code] = _load_cached_history(cache, code, start_date, end_date, budget.max_response_bytes,
                                                    budget=budget)
+        elif code in parent_responses:
+            responses[code] = parent_responses[code]
         else:
             pending_codes.append(code)
     print(
@@ -703,6 +764,9 @@ def _run_main() -> None:
         "observedResponseBytes": budget.response_bytes,
         "unknownResponseBytesReserved": len(budget.pending_responses) * budget.max_response_bytes,
         "requestBudgetReport": str(budget.report_path),
+        "parentCacheReuse": ({"responseCount": len(parent_responses),
+            "indexSha256": hashlib.sha256(args.parent_cache_index.read_bytes()).hexdigest()}
+            if args.parent_cache_root else None),
     }
     (output_root / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(
@@ -724,11 +788,13 @@ def main() -> None:
     # invocation. The full parser still owns all option validation and help.
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--output-root", type=Path)
+    parser.add_argument("--parent-cache-root", type=Path)
     args, _ = parser.parse_known_args()
     if args.output_root is None:
         _run_main()
         return
     output_root = args.output_root.resolve()
+    _validate_parent_output(args.parent_cache_root, output_root)
     output_root.mkdir(parents=True, exist_ok=True)
     with _exclusive_output_lock(output_root):
         _run_main()
