@@ -203,10 +203,22 @@ def _prepare_initial_checkpoint(snapshot, manifest, history_bundle, *, exchange,
             allow_absent=day != target)
         if identity is not None:
             raw_sha, expected_sha = identity
+            # Current pointers are mutable observations. A retained source
+            # bundle must read its immutable normalized revision instead.
+            revision = sha256(f"{raw_sha}:{expected_sha}".encode()).hexdigest()
             reply = exchange.request("GET", "https://flow.xiaoker.com/api/v1/admin/history-artifact",
                 headers=headers, params={"source": source, "dataset": "etf_scale",
-                    "date": day, "file": "data", "indexed": "1"},
+                    "date": day, "file": "data", "indexed": "1", "revision": revision},
                 max_bytes=BOOTSTRAP_SOURCE_MAX_BYTES, chunk_size=65536, max_chunks=33, deadline_seconds=20)
+            if reply.status == 404:
+                # Only a proven missing exact key may consult the legacy
+                # raw-hash key. Never follow a newer pointer or retry an
+                # ambiguous response. The shared request/byte caps still apply.
+                reply = exchange.request("GET", "https://flow.xiaoker.com/api/v1/admin/history-artifact",
+                    headers=headers, params={"source": source, "dataset": "etf_scale",
+                        "date": day, "file": "data", "indexed": "1", "revision": raw_sha},
+                    max_bytes=BOOTSTRAP_SOURCE_MAX_BYTES, chunk_size=65536, max_chunks=33, deadline_seconds=20)
+                revision = raw_sha
             values = {key.lower(): value for key, value in reply.headers.items()}
             key, digest = values.get("x-flow-normalized-key"), values.get("x-flow-normalized-sha256")
             if (reply.status != 200 or not isinstance(key, str)
@@ -214,8 +226,7 @@ def _prepare_initial_checkpoint(snapshot, manifest, history_bundle, *, exchange,
                     or values.get("x-flow-trade-date") != day
                     or sha256(reply.content).hexdigest() != digest):
                 raise ValueError("rolling_indexed_source_identity_mismatch")
-            if digest != expected_sha or key.split("/")[-2] not in {
-                    raw_sha, sha256(f"{raw_sha}:{digest}".encode()).hexdigest()}:
+            if digest != expected_sha or key.split("/")[-2] != revision:
                 raise ValueError("rolling_collected_source_revision_changed")
             ref = {"sourceId": source, "tradeDate": day, "objectKey": key, "sha256": digest}
             content = reply.content
@@ -513,6 +524,9 @@ def main():
 
         def request(self, *pos, **kw):
             self.check_deadline()
+            archive_request = len(pos) > 1 and isinstance(pos[1], str) and pos[1].endswith("/history-artifact")
+            if archive_request and self.archive_reads >= MAX_INITIAL_ROLLING_ARCHIVE_READS:
+                raise ValueError("rolling_read_archive_limit")
             if self.count >= self.request_limit:
                 raise ValueError("rolling_read_request_limit")
             self.count += 1
@@ -520,7 +534,7 @@ def main():
             if metered and len(pos) > 1 and isinstance(pos[1], str) and pos[1].endswith(
                     ("/history-artifact", "/etf-state", "/source-proxy")):
                 kw["params"] = {**kw.get("params", {}), "metrics": "1"}
-            if len(pos) > 1 and isinstance(pos[1], str) and pos[1].endswith("/history-artifact"):
+            if archive_request:
                 self.archive_reads += 1
                 if kw.get("params", {}).get("indexed") == "1":
                     self.indexed_archive_reads += 1
