@@ -216,7 +216,7 @@ def test_existing_manual_workflow_is_optional_and_keeps_preparation_evidence():
     assert "${{ inputs.preparation_json }}" in text and "${{ secrets.FLOW_INGEST_API_KEY }}" in text
     assert "${{ runner.temp }}/flow-pipeline-candidate/preparation.json" in text
     assert "timeout-minutes: 10" in text and "PIPELINE_RECOVERY_ENABLED" not in text
-    assert "if: ${{ inputs.preparation_json == '' && inputs.execution_mode != 'archive-verify' }}" in text
+    assert "if: ${{ inputs.preparation_json == '' && inputs.execution_mode != 'archive-verify' && inputs.execution_mode != 'rolling-prepare' }}" in text
     assert "--run-candidate" in text
 
 
