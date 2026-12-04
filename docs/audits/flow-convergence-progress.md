@@ -7,6 +7,16 @@ R2, D1, release, or receipt evidence.
 
 ## Current stage
 
+### 2026-12-05: existing registration account-admission integration (local, not delivered)
+
+Current target remains December1 historical dashboard shares2w/1m, not latest-date restoration. During authorized package preflight no production write occurred: local credentials are absent, so formal registration must use the existing GitHub-secret-backed register-recovery-plan workflow. Its5minute job was omitted from the prior22minute Publisher estimate; eventual complete run envelope must include27minutes and separate explicit approval. The earlier plan839cef... is not executable after this code/input change and must not be silently reused.
+
+Independent worktree /private/tmp/flow-registration-budget-20261204, branch codex/registration-budget-20261204, based onb77a7e2. Existing registration workflow gains an opt-in accountAdmission contract; no new workflow/authentication/ledger. Plan binds exact non-secret v3 reconciliation request hash and seven-dimensional whole-task allocation. Helper validates locally, reads current occupancy, checks headroom including UNKNOWN, performs one dry-run/one apply and verifies unchanged holds/settled/status counts and fresh remaining capacity. Maximum4APIcalls, no redirects/retries, no policy cap changes. Ambiguous apply stops before recovery registration and preserves operation identity. This grants account-headroom evidence only, not task reservation/execution/runner settlement. Legacy object/string budget manifests with no opt-in remain unchanged. Never put credentials in workflow inputs.
+
+Final verification:20focused tests passed, including actual shared-budget HTTP/SQLite UNKNOWN retention, dry-run expiry/no-apply, invalid registration fields, lost response, hash/revision/cap/occupancy conflicts and legacy behavior. Web lint/build295tests passed; final-code complete Python passed(exit0), only existing duplicateZIP fixture warning. Final log /private/tmp/flow-registration-budget-python-delivery-20261205.log; web/lint logs /private/tmp/flow-registration-budget-{lint,web}-20261204.log. Independent review's2findings fixed and re-reviewed, no remainingP1. Helper imports with Python-S/no installed dependencies. User authorized exactly onePR/necessaryCI, not merge or production execution. Four-file scope; merge does not auto-deploy Worker/migration. Side effects /private/tmp/flow-registration-budget-merge-side-effects-20261205.json. Next push/createPR once and waitCI; explicit merge approval still required. No recovery flag/registration/dispatch/publication/protected-workspace changes.
+
+#### Prior tracked handoff (historical)
+
 ### 2026-12-03: pinned rolling source read (local fix, not delivered)
 
 - PR275 merged914a4b0; mainCI47137984070 passed. Authorized readonly preparation47139178929 stoppedUNAVAILABLE/rolling_collected_source_revision_changed after39 archive GETs,40 Worker requests,1 official calendar request and4474600 response bytes;0 D1 writes, actual D1 reads/account budget UNKNOWN. No rerun/publication/pointer change. Four previously imported source partitions remainVERIFIED in47079124195. Report retained at `/private/tmp/flow-rolling-readonly-result-47139178929/rolling-preparation.json`.
