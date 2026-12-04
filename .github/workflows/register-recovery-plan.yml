@@ -7,6 +7,11 @@ on:
         description: "Exact approved recovery plan bytes encoded as one-line base64"
         required: true
         type: string
+      account_reconciliation_base64:
+        description: "Optional non-secret approved v3 account reconciliation bytes, hash-bound in plan budgetManifest.accountAdmission; never credentials"
+        required: false
+        default: ""
+        type: string
       confirm_plan_hash:
         description: "Exact approved semantic planHash"
         required: true
@@ -73,6 +78,7 @@ jobs:
       AUTHORIZED_AT: ${{ inputs.authorized_at }}
       EXPIRES_AT: ${{ inputs.expires_at }}
       SUPERSEDES_RECOVERY_ID: ${{ inputs.supersedes_recovery_id }}
+      ACCOUNT_RECONCILIATION_BASE64: ${{ inputs.account_reconciliation_base64 }}
     steps:
       - name: Validate immutable plan and approval inputs
         id: validate
@@ -147,6 +153,16 @@ jobs:
             echo "plan_hash=$PLAN_HASH"
             echo "scope_sha256=$SCOPE_SHA256"
           } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1, Node 24
+        with:
+          persist-credentials: false
+
+      - name: Check approved account headroom before registration
+        env:
+          WORK_DIR: ${{ steps.validate.outputs.work_dir }}
+          PYTHONPATH: src:.
+        run: python3 scripts/admit_recovery_account.py "$WORK_DIR/plan.json"
 
       - name: Register plan through the audited control plane
         id: register
