@@ -11,6 +11,46 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPOSITORY_ROOT / ".github/workflows"
 
 
+def test_retained_rolling_cli_starts_without_repository_root_on_pythonpath(tmp_path):
+    # Publisher installs the src-layout package, then invokes this file directly.
+    # A test runner's src:. path must not hide a missing sibling-scripts import.
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = str(REPOSITORY_ROOT / "src")
+    for name in ("FLOW_INGEST_API_KEY", "FLOW_CF_ACCESS_CLIENT_ID", "FLOW_CF_ACCESS_CLIENT_SECRET"):
+        environment.pop(name, None)
+    result = subprocess.run(
+        [sys.executable, str(REPOSITORY_ROOT / "scripts/prepare_rolling_etf_publication.py"), "--help"],
+        cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--recovery-plan" in result.stdout
+    assert "--bootstrap" in result.stdout
+
+
+@pytest.mark.parametrize("kind,expected", [
+    ("ordinary", "ordinary-source-evidence.json"),
+    ("retained", "retained-source-evidence.json"),
+    ("legacy", "recovery-evidence.json"),
+])
+def test_publish_terminal_selects_the_plan_bound_source_evidence(tmp_path, kind, expected):
+    workflow = (WORKFLOWS / "market-data-publish.yml").read_text()
+    terminal = workflow.split("      - name: Mark pipeline window terminal status\n", 1)[1]
+    start = 'SOURCE_EVIDENCE=".collection-source/recovery-evidence.json"'
+    selector = start + terminal.split(start, 1)[1].split('SOURCE_FINGERPRINT=', 1)[0]
+    budget = {}
+    if kind == "ordinary":
+        budget["publishSource"] = {"evidenceContract": "flow-ordinary-source-reuse-v1"}
+    if kind == "retained":
+        budget["rollingPreparation"] = {}
+    (tmp_path / "recovery-execution.json").write_text(json.dumps({"budgetManifest": budget}))
+    result = subprocess.run(["bash", "-eu", "-c", textwrap.dedent(selector) + '\nprintf "%s" "$SOURCE_EVIDENCE"'],
+        cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ".collection-source/" + expected
+    # Selection never removes the existing hash format rejection.
+    assert '[[ ! "$SOURCE_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]]' in terminal
+
+
 def _rolling_prepare_shell():
     workflow = (WORKFLOWS / "pipeline-executor-candidate.yml").read_text()
     block = workflow.split("      - name: Prepare retained rolling proof without execution authority\n", 1)[1].split("      - name:", 1)[0]
