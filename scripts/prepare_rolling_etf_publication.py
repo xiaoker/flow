@@ -14,7 +14,12 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
+
+# Direct CLI invocation puts scripts/, not the checkout root, on sys.path.
+# The installed src-layout package does not install the sibling scripts package.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from trading_desk.etf_rolling_refs import (build_from_published_checkpoint,
     unpack_rolling_checkpoint, encode_daily_cache, pack_rolling_checkpoint, select_rolling_refs,

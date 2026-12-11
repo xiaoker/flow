@@ -1056,6 +1056,8 @@ jobs:
             SOURCE_EVIDENCE=".collection-source/recovery-evidence.json"
             if jq -e '.budgetManifest.publishSource.evidenceContract == "flow-ordinary-source-reuse-v1"' recovery-execution.json >/dev/null; then
               SOURCE_EVIDENCE=".collection-source/ordinary-source-evidence.json"
+            elif jq -e '.budgetManifest | type == "object" and has("rollingPreparation")' recovery-execution.json >/dev/null; then
+              SOURCE_EVIDENCE=".collection-source/retained-source-evidence.json"
             fi
             SOURCE_FINGERPRINT="$(jq -r '.sourceFingerprint // empty' "$SOURCE_EVIDENCE" 2>/dev/null || true)"
             if [[ ! "$SOURCE_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]]; then

@@ -7,6 +7,34 @@ R2, D1, release, or receipt evidence.
 
 ## Current stage
 
+### 2026-12-11: Publisher 入口与历史终态修复（本地通过，已授权一个 PR/CI）
+
+目标仍是 12 月 1 日看板份额 2w/1m 历史发布，不转向最新日、不重采。PR277 已合并于 7c599f6。已授权计划 b59e488… 的登记运行 48554476724 成功，账户证据刷新到 revision5，旧 UNKNOWN/额度未清零；唯一 Publisher 48554667147 在准备阶段导入失败，未上传候选。恢复开关（Worker/仓库）均已恢复0。失败后按主键核验：最新仍是 Dec9 release:f24603d3fe95bdc4；原窗口 FAILED_RETRYABLE/attempt2/targetNov30；恢复 dec1-shares-history-20261210 为 PAUSED。过期 Dec10 授权及已消耗运行不得重用；新 SHA、attempt、证据须重新绑定。
+
+独立工作树 /private/tmp/flow-publish-entry-20261210，分支 codex/publish-entry-20261210，基于最新 origin/main 7c599f6。本次仅4文件：准备脚本补已解析仓库根路径以支持直接 CLI 导入；现有 Publisher 终态按 plan.rollingPreparation 选择 retained-source-evidence.json，保留 ordinary 优先及 legacy 回退；回归与本索引。无公式、日期、hash、QA、预算、读取路径或认证变更。两项回归均先红后绿；实际 Bash 选择覆盖普通/归档复用/旧恢复三分支。
+
+最终代码完整 Python 回归 exit0，114 项相关回归、Web lint/test/build295项通过，diff check通过。首轮全量误与 Web build 并发，产物缺失后已按依赖顺序完整重跑，未跳过失败测试。最终日志 /private/tmp/flow-entry-python-final-20261211.log，相关 /private/tmp/flow-entry-related-final-20261211.log，Web/lint同前缀。仅原有 duplicateZIP fixture warning。用户当前授权一次 PR 和必要 CI，不含合并、部署或重跑生产。交付审查中；之后推送一个 PR、等 CI，通过后停在合并授权点。合并副作用 /private/tmp/flow-entry-merge-side-effects-20261211.json：正常 PR/main CI；不匹配自动 Worker 部署过滤器、无新增 migration、无自动恢复/发布。
+
+真实离线输入 /private/tmp/flow-dec1-restored-20261210；38节点复用/4重建，checkpoint a8fe30ba… 与 manifest dcce1622… 重现；7尺寸检查通过，上传最大125111bytes。独立 Decimal 汇总2w1696样本/560.941416亿份、1m1692/1251.119872亿份，分类与逐ETF一致；不是页面验收。源工件15665194708/ZIP84d9b2dc…保留至Dec16，失败证据工件16409462116及本地ZIP已保存，计量缺项仍UNKNOWN。生产历史发布尚未完成，原工作区 reports/phase0/latest-*、memory/及用户改动未触碰。
+
+#### Earlier December11 implementation notes (historical)
+
+### Earlier local implementation snapshots
+
+Finalverification COMPLETE locally:final-codefullPython exited0(/private/tmp/flow-entry-python-final-20261211.log),onlyexistingduplicateZIPfixturewarning;related114passed,Weblintandnpmtest/build295passed,diffcheckclean. Bothnewregressionsprovedredbeforetheirfixes. Four-file scope remainsuncommitted/notpushed,noPR/CIyet;sideeffects/private/tmp/flow-entry-merge-side-effects-20261211.json. NextrequestonePR/necessaryCIauthorization(notmerge,deployorproductionretry). ProducthistoricalpublicationremainsNOTDONE;earlierfulltestfailureswerebuildorderingandwerefullyrerun,notignored.
+
+Complete same-path review also found terminalfingerprintselection omitted retained-source-evidence.json although preparation/metrics/receipts already supportit. Samefix now changes4files(script,existingPublisherworkflow,workflowtests,index):terminalselectsretainedproofonlywhenplanbindsrollingPreparation,ordinarycontractprecedenceandlegacyfallbackunchanged;hashformatrejectionretained. Threeactualbashselectorcases coverordinary/retained/legacy;retainedcasefailsbeforefix. Finalrelated114passed. FirstfullPython was invalidbecause launchedbeforeWebbuildcompleted(missingdistfiles);after-buildfullPythonpassed,butfinalworkflow/testadditionrequiresfreshfullrun,now/private/tmp/flow-entry-python-final-20261211.log. Do not use the firstfailedrunorintermediatepassasfinaldeliveryproof. Weblint/build295passedandwebsource/tests/configunchanged;noextraWebbuildneeded. No furtherproductiontaskauthorized. Mergeofthesefilesdoesnotmatchdeploy-workerpathfiltersandaddsnomigration;normalPR/mainCIwillrun. Localfixstillnotpushed/PRcreated.
+
+User authorized planb59e48817d9f588b5f08c0b9af08b0e7b0eaaa620ebedea23655ab980b5dc233 forDecember1dashboard2w/1m. Registration48554476724 succeeded at7c599f6:4accountrequests,revision5,oldUNKNOWN/caps retained,formalplanregistered/readbackverified. UniquePublisher48554667147 claimedattempt2 then failed before retainedpreparation I/O/candidateupload:direct `python scripts/prepare_rolling_etf_publication.py` cannot import sibling scripts.build_rolling_etf_candidate. Editable install exposes src package but not checkoutroot; earlier src:. offline invocation masked this packaging gap. Secondary metrics step also failed because source evidence had not been generated; do not infer zero consumption. OfficialtimingAPI reports runelapsed35sregistration/61sPublisher,billabletotal_ms0; these are not D1/R2 measurements.
+
+Both Workerexistingsecret and repository PIPELINE_RECOVERY_ENABLED restored0; Workerfixedvalueupload succeeded,repositoryreadback0. Fourprimary-key postrunqueries read4rows/write0:latestdashboard remainsDec9releasef24603d3fe95bdc4,originalwindowFAILED_RETRYABLE/attempt2/targetNov30/recovery_iddec1-shares-history-20261210;recoveryPAUSED;budgetrevision5witholdUNKNOWN. No historypublication/latestpointerchange occurred. Consumedrun must not be retried under expiredDec10approval. Newcode/attempt/evidence requires fresh boundproposal aftermerge.
+
+Isolatedworktree/private/tmp/flow-publish-entry-20261210,branchcodex/publish-entry-20261210,base7c599f6. Minimalfix adds resolvedcheckoutroot to preparer sys.path before siblingimport. Regression invokes exactdirectCLI from unrelatedcwd withonlysrc onPYTHONPATH and no credentials. Redtest reproduces productionModuleNotFoundError;greenrelated111tests passed. Weblintandnpmtest/build295passed;fullPython stillrunning atlastupdate. Logs/private/tmp/flow-entry-{red,related,python,lint,web}-20261211.log. Scope3files(script,test,index);no workflow/Worker/migration/QA/hash/date/budgetsemanticchanges. Next finishfullregression,reviewdiffanddeliveronePR/CIwhenauthorized;no newproductiontask.
+
+Restoredrealinputs/private/tmp/flow-dec1-restored-20261210 reproducecheckpointa8fe30ba119d76f83f33d8b7a0484e7351a094b49a1ee31de5745ad10125df27(38reused/4rebuilt),manifestdcce1622fa1e224ee9b7f9de3517412ec82e2d5c451f2585207a273c74bcfd07/release9490daea096d6fff,7sizespass,maxuploadbody125111bytes. Decimal2w1696/560.941416亿份,1m1692/1251.119872亿份 instrument/groupmatch;notpageacceptance. Retainedsourceartifact15665194708ZIP84d9b2dc15cb5df1473f25c5439d266a6b58d5b3f595787cbcce71a71b8151b3expiresDec16;oldpreparation15787066692downloadedbeforeexpiry. Failedrunartifact16409462116local/private/tmp/flow-dec1-publish-evidence-20261210.zip;budgetreportexplicitUNKNOWN. Originalprotectedreports/memory/userchanges untouched.
+
+#### Prior tracked handoff (historical)
+
 ### 2026-12-05: existing registration account-admission integration (local, not delivered)
 
 Current target remains December1 historical dashboard shares2w/1m, not latest-date restoration. During authorized package preflight no production write occurred: local credentials are absent, so formal registration must use the existing GitHub-secret-backed register-recovery-plan workflow. Its5minute job was omitted from the prior22minute Publisher estimate; eventual complete run envelope must include27minutes and separate explicit approval. The earlier plan839cef... is not executable after this code/input change and must not be silently reused.
