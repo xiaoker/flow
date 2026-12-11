@@ -10,6 +10,33 @@ function item(key, uploaded = "2026-11-02T00:00:00.000Z") {
   return { key, uploaded: new Date(uploaded) };
 }
 
+test("pinned revision GET reports exact read-only metrics without D1 or listing", async () => {
+  const { default: worker } = await import(new URL("../dist/server/index.js", import.meta.url).href);
+  const revision = "a".repeat(64), digest = "b".repeat(64);
+  const key = `market-data/normalized/sse/etf_scale/2026-11-04/${revision}/data.csv`;
+  for (const measured of [false, true]) {
+    let gets = 0;
+    const params = new URLSearchParams({source:"sse", dataset:"etf_scale", date:"2026-11-04", indexed:"1", revision});
+    if (measured) params.set("metrics", "1");
+    const response = await worker.fetch(new Request(`http://localhost/api/v1/admin/history-artifact?${params}`,
+      {headers:{authorization:"Bearer test-key"}}), {
+      INGEST_API_KEY:"test-key",
+      DB:{prepare(){throw new Error("pinned read must not query D1");}},
+      RAW_BUCKET:{async list(){throw new Error("pinned read must not list");},async get(requested){
+        gets++; assert.equal(requested,key);
+        return {body:"fixture",size:7,customMetadata:{sha256:digest,sourceId:"sse",dataset:"etf_scale"}};
+      }},
+      ASSETS:{fetch:async()=>new Response("Not found",{status:404})},
+    },{waitUntil(){},passThroughOnException(){}});
+    assert.equal(response.status,200);assert.equal(await response.text(),"fixture");assert.equal(gets,1);
+    assert.equal(response.headers.get("x-flow-normalized-sha256"),digest);
+    for (const [name,value] of Object.entries({"x-flow-d1-rows-read":"0","x-flow-d1-rows-written":"0",
+      "x-flow-r2-class-a":"0","x-flow-r2-class-b":"1","x-flow-r2-write-bytes":"0"})) {
+      assert.equal(response.headers.get(name),measured?value:null,name);
+    }
+  }
+});
+
 test("rolling selection uses the index, preserves unique legacy files and rejects ambiguity/errors", async () => {
   const { createHash } = await import("node:crypto");
   const { default: worker } = await import(new URL("../dist/server/index.js", import.meta.url).href);
