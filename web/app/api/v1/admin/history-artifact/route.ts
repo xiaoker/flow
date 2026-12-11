@@ -298,6 +298,9 @@ export async function GET(request: Request): Promise<Response> {
         "Cache-Control": "private, no-store", "Content-Type": "text/csv; charset=utf-8",
         "X-Flow-Normalized-Key": key, "X-Flow-Normalized-Sha256": metadata.sha256,
         "X-Flow-Trade-Date": tradeDate, "X-Flow-Pcf-Revision": revision,
+        // Exact revision reads bypass D1 and listing, but still consume one
+        // R2 GET. Keep opt-in metering complete for retained preparation.
+        ...metricHeaders(0),
       } });
     }
     const pointer = await pointerFor(runtime, source, dataset, tradeDate, file, query.get("indexed") === "1" || preferIndexed, meter);

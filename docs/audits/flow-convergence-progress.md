@@ -7,6 +7,18 @@ R2, D1, release, or receipt evidence.
 
 ## Current stage
 
+### 2026-12-11: 单次历史发布停止于固定 revision 计量缺口，本地修复中
+
+用户授权计划0cdb7adf2a4026c211adb3f7ce3bbf427b1d98ce878c03d2d6e31b4e28702171的一次完整动作包。登记48751981429成功，预算revision5→6、旧UNKNOWN保留；唯一Publisher48752066977在43a41ef运行，claim后attempt3。准备报告实际READY：44归档读取（4固定revision/40其他），45Worker请求、5,084,920responsebytes；但measurementStatus=UNKNOWN、D1/R2计量null，精确计量断言退出，未候选上传/历史激活。失败ZIP16504830154在/private/tmp/flow-post278-publish-evidence.zip。估算和零debit不能冒充真实消耗。
+
+finally成功恢复Worker既有secret和GitHub变量PIPELINE_RECOVERY_ENABLED=0。主键核验：窗口FAILED_RETRYABLE/attempt3/owner null/targetNov30/updatedAt2026-12-11T09:15:05.028Z；恢复dec1-shares-post278-20261211为PAUSED；latest仍Dec10 release:caf2d7c1e7020ddf。一次Publisher授权已消耗，不得重跑。首次SHA dispatch被GitHub明确422拒绝，未创建任务，清理后以核对同SHA的main成功dispatch；没有第二个Publisher。
+
+根因：history-artifact GET revision分支遗漏既有metricHeaders，调用方缺任一计量即保留UNKNOWN。该分支不查询D1、不LIST，只一次R2GET，应复用metricHeaders(0)，不放宽UNKNOWN门禁。独立工作树/Users/xiaoker/.codex/worktrees/history-revision-metrics/flow，codex/history-revision-metrics-20261211，base43a41ef。真实构建Worker回归修前红（计量头null≠0），还覆盖不启用metrics旧行为、无D1/LIST、一次GET和血缘保持。范围route+既有Web测试+本索引，无迁移/公式/QA/预算阈值变化，未部署。独立只读审查未发现阻断性P1/P2。原工作区保护文件未触碰；合并部署或生产重试仍未授权。
+
+本地最终验证：Web lint及npm test（含build）296/296通过；完整Python回归exit0，仅既有重复ZIP fixture warning；git diff --check通过。日志/private/tmp/flow-revision-metrics-{red,web,lint,python}.log，修前红证据保留。用户已授权这3文件的一个独立PR及一次必要CI，不含合并部署或发布重试。合并web路径会触发Worker自动部署及待D1 migration检查/应用；本PR没有新增migration，尚未据此授权执行任何迁移。CI结果以当前HEAD远端检查为准；不为后续状态单独提交触发新CI。
+
+#### Prior tracked handoff (historical)
+
 ### 2026-12-11: Publisher 入口与历史终态修复（本地通过，已授权一个 PR/CI）
 
 目标仍是 12 月 1 日看板份额 2w/1m 历史发布，不转向最新日、不重采。PR277 已合并于 7c599f6。已授权计划 b59e488… 的登记运行 48554476724 成功，账户证据刷新到 revision5，旧 UNKNOWN/额度未清零；唯一 Publisher 48554667147 在准备阶段导入失败，未上传候选。恢复开关（Worker/仓库）均已恢复0。失败后按主键核验：最新仍是 Dec9 release:f24603d3fe95bdc4；原窗口 FAILED_RETRYABLE/attempt2/targetNov30；恢复 dec1-shares-history-20261210 为 PAUSED。过期 Dec10 授权及已消耗运行不得重用；新 SHA、attempt、证据须重新绑定。
