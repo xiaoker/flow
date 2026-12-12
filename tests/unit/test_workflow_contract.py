@@ -268,11 +268,38 @@ def test_rolling_window_preparation_arguments(window, bootstrap, allowed):
     block = COLLECT_WORKFLOW.read_text().split("- name: Prepare rolling proof from the active published checkpoint", 1)[1]
     shell = block.split("run: |", 1)[1].split("          if [[ -s rolling-prepared", 1)[0]
     result = subprocess.run(["bash", "-c", 'python() { echo "$@"; }\n' + textwrap.dedent(shell)],
-        capture_output=True, text=True, timeout=5, env=dict(os.environ, INPUT_WINDOW_NAME=window,
+        capture_output=True, text=True, timeout=5, env=dict(os.environ, INPUT_WINDOW_NAME=window, ROLLING_MODE="1",
         INPUT_ROLLING_BOOTSTRAP=str(bootstrap).lower(), ALLOW_COLD_START=str(window == "reconcile").lower()))
     assert (result.returncode == 0) == allowed
     assert ("scripts/prepare_rolling_etf_publication.py" in result.stdout) == allowed
     assert ("--bootstrap" in result.stdout) == (allowed and bootstrap)
+
+
+@pytest.mark.parametrize("override,allowed", [
+    ({}, True), ({"CLOCK": "1029"}, True), ({"CLOCK": "0944"}, False),
+    ({"CLOCK": "1030"}, False), ({"TODAY": "2026-12-15"}, False),
+    ({"GITHUB_SHA": "b"*40}, False), ({"GITHUB_RUN_ATTEMPT": "2"}, False),
+    ({"INPUT_PIPELINE_ATTEMPT_COUNT": "2"}, False), ({"INPUT_WINDOW_NAME": "morning"}, False),
+    ({"INPUT_RUN_KEY": "daily-market-data:2026-12-14:evening:v1"}, False),
+    ({"PIPELINE_WINDOW_GATE_ENABLED": "false"}, False), ({"INPUT_DELEGATE_PUBLISH": "false"}, False),
+    ({"GITHUB_REF": "refs/heads/topic"}, False), ({"ROLLING_MODE": "once:"}, False),
+])
+def test_rolling_scoped_admission(override, allowed):
+    block = COLLECT_WORKFLOW.read_text().split("- name: Prepare rolling proof from the active published checkpoint", 1)[1]
+    assert "startsWith(vars.FLOW_ROLLING_PERIODS_ENABLED, 'once:')" in block
+    assert "ROLLING_MODE: ${{ vars.FLOW_ROLLING_PERIODS_ENABLED }}" in block
+    shell = block.split("run: |", 1)[1].split("          if [[ -s rolling-prepared", 1)[0]
+    key = "daily-market-data:2026-12-14:reconcile:v1"
+    sha = "a"*40
+    env = dict(os.environ, TODAY="2026-12-14", CLOCK="0945", GITHUB_SHA=sha,
+        INPUT_RUN_KEY=key, INPUT_WINDOW_NAME="reconcile", INPUT_ROLLING_BOOTSTRAP="false",
+        ALLOW_COLD_START="true", INPUT_DELEGATE_PUBLISH="true", PIPELINE_WINDOW_GATE_ENABLED="true",
+        INPUT_PIPELINE_ATTEMPT_COUNT="1", GITHUB_REF="refs/heads/main", GITHUB_RUN_ATTEMPT="1",
+        ROLLING_MODE=f"once:{sha}:{key}")
+    result = subprocess.run(["bash", "-c", 'date() { echo "$TODAY $CLOCK"; }\npython() { echo "$@"; }\n'
+        + textwrap.dedent(shell)], env={**env, **override}, capture_output=True, text=True, timeout=5, check=True)
+    assert ("scripts/prepare_rolling_etf_publication.py" in result.stdout) == allowed
+    assert ("--bootstrap" in result.stdout) == allowed
 
 
 def test_date_major_recovery_chain_has_explicit_configured_timeouts() -> None:

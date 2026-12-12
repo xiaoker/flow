@@ -1397,8 +1397,9 @@ jobs:
       - name: Prepare rolling proof from the active published checkpoint
         # Every ordinary window can advance an existing checkpoint. Only
         # reconcile may spend the larger cold-start budget.
-        if: ${{ success() && vars.FLOW_ROLLING_PERIODS_ENABLED == '1' && inputs.recovery_id == '' && steps.collection.outputs.pending != 'true' && steps.collection.outputs.phase0_gate != 'blocked' }}
+        if: ${{ success() && (vars.FLOW_ROLLING_PERIODS_ENABLED == '1' || startsWith(vars.FLOW_ROLLING_PERIODS_ENABLED, 'once:')) && inputs.recovery_id == '' && steps.collection.outputs.pending != 'true' && steps.collection.outputs.phase0_gate != 'blocked' }}
         env:
+          ROLLING_MODE: ${{ vars.FLOW_ROLLING_PERIODS_ENABLED }}
           ALLOW_COLD_START: ${{ needs.pipeline_window_gate.outputs.window_name == 'reconcile' }}
           FLOW_INGEST_API_KEY: ${{ secrets.FLOW_INGEST_API_KEY }}
           FLOW_CF_ACCESS_CLIENT_ID: ${{ secrets.FLOW_CF_ACCESS_CLIENT_ID }}
@@ -1408,6 +1409,21 @@ jobs:
         run: |
           set -euo pipefail
           BOOTSTRAP_ARGS=()
+          # Scoped opt-in: use the existing exclusive RUNNING claim, never a
+          # retry, takeover or rerun. Expiry limits admission, not publication.
+          if [[ "$ROLLING_MODE" != "1" ]]; then
+            read -r today clock <<< "$(TZ=Asia/Shanghai date '+%Y-%m-%d %H%M')"
+            if [[ "$GITHUB_REF" != refs/heads/main || "$GITHUB_RUN_ATTEMPT" != 1 ||
+                  "$PIPELINE_WINDOW_GATE_ENABLED" != true || "$INPUT_DELEGATE_PUBLISH" != true ||
+                  "$INPUT_PIPELINE_ATTEMPT_COUNT" != 1 || "$INPUT_WINDOW_NAME" != reconcile ||
+                  "$INPUT_RUN_KEY" != "daily-market-data:$today:reconcile:v1" ||
+                  "$ROLLING_MODE" != "once:$GITHUB_SHA:$INPUT_RUN_KEY" ||
+                  "$clock" < 0945 || "$clock" > 1029 ]]; then
+              echo "Scoped rolling preparation not applicable; continuing ordinary collection."
+              exit 0
+            fi
+            INPUT_ROLLING_BOOTSTRAP=true
+          fi
           if [[ "$INPUT_ROLLING_BOOTSTRAP" == "true" ]]; then
             [[ "$ALLOW_COLD_START" == "true" && "$INPUT_WINDOW_NAME" == "reconcile" ]] || exit 1
             BOOTSTRAP_ARGS+=(--bootstrap)
