@@ -141,6 +141,23 @@ def test_retained_provenance_reaches_real_receipt_builder(tmp_path, monkeypatch,
     evidence = retained_source_evidence(plan, snapshot=snapshot, refs=refs)
     if tamper: evidence["collectionPerformed"] = True
     _write(tmp_path / "source/retained-source-evidence.json", evidence)
+    # Exercise the workflow entrypoint without pytest's repository-root imports.
+    import shlex
+    workflow = (ROOT / ".github/workflows/market-data-publish.yml").read_text()
+    command, = [line.strip().removesuffix("\\").strip() for line in workflow.splitlines()
+                if line.strip().startswith("python ") and "create_live_recovery_receipts" in line]
+    cli = subprocess.run(
+        [sys.executable, *shlex.split(command)[1:], *argv[1:-2],
+         "--output-dir", str(tmp_path / "cli-receipts")],
+        cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+        capture_output=True, text=True,
+    )
+    if tamper:
+        assert cli.returncode != 0
+        assert "recovery_retained_evidence_mismatch" in cli.stderr
+    else:
+        assert cli.returncode == 0, cli.stderr
+        assert list((tmp_path / "cli-receipts").glob("*.json"))
     monkeypatch.setattr(sys, "argv", argv)
     if tamper:
         with pytest.raises(ValueError, match="recovery_retained_evidence_mismatch"):
