@@ -1395,8 +1395,11 @@ jobs:
             --output reports/budget/core-collection.json
 
       - name: Prepare rolling proof from the active published checkpoint
-        if: ${{ success() && needs.pipeline_window_gate.outputs.window_name == 'reconcile' && vars.FLOW_ROLLING_PERIODS_ENABLED == '1' && inputs.recovery_id == '' && steps.collection.outputs.pending != 'true' && steps.collection.outputs.phase0_gate != 'blocked' }}
+        # Every ordinary window can advance an existing checkpoint. Only
+        # reconcile may spend the larger cold-start budget.
+        if: ${{ success() && vars.FLOW_ROLLING_PERIODS_ENABLED == '1' && inputs.recovery_id == '' && steps.collection.outputs.pending != 'true' && steps.collection.outputs.phase0_gate != 'blocked' }}
         env:
+          ALLOW_COLD_START: ${{ needs.pipeline_window_gate.outputs.window_name == 'reconcile' }}
           FLOW_INGEST_API_KEY: ${{ secrets.FLOW_INGEST_API_KEY }}
           FLOW_CF_ACCESS_CLIENT_ID: ${{ secrets.FLOW_CF_ACCESS_CLIENT_ID }}
           FLOW_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOW_CF_ACCESS_CLIENT_SECRET }}
@@ -1406,6 +1409,7 @@ jobs:
           set -euo pipefail
           BOOTSTRAP_ARGS=()
           if [[ "$INPUT_ROLLING_BOOTSTRAP" == "true" ]]; then
+            [[ "$ALLOW_COLD_START" == "true" && "$INPUT_WINDOW_NAME" == "reconcile" ]] || exit 1
             BOOTSTRAP_ARGS+=(--bootstrap)
           fi
           PYTHONPATH=src:. python scripts/prepare_rolling_etf_publication.py \
@@ -1414,7 +1418,7 @@ jobs:
             --history-bundle history-bundle.json \
             --output rolling-prepared \
             --report reports/budget/rolling-preparation.json \
-            "${BOOTSTRAP_ARGS[@]}"
+            ${BOOTSTRAP_ARGS[@]+"${BOOTSTRAP_ARGS[@]}"}
           if [[ -s rolling-prepared/rolling-publication-input.json ]]; then
             cmp -s rolling-prepared/dashboard-snapshot.json dashboard-snapshot.json
             cp rolling-prepared/rolling-publication-input.json rolling-publication-input.json
@@ -1888,11 +1892,31 @@ jobs:
         id: lease_heartbeat_wait
         wait: lease_heartbeat
 
+      - name: Verify stopped ordinary heartbeat
+        id: heartbeat_proof
+        if: ${{ always() && needs.pipeline_window_gate.outputs.gate_enabled == 'true' && steps.publish_dispatch.outcome != 'success' && needs.pipeline_window_gate.outputs.recovery_id == '' }}
+        env:
+          WAIT_OUTCOME: ${{ steps.lease_heartbeat_wait.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A wait barrier may have no step context. Never infer success
+          # from an absent outcome: require the stopped owner's evidence.
+          [[ -z "$WAIT_OUTCOME" || "$WAIT_OUTCOME" == "success" ]] || exit 1
+          [[ "$INPUT_PIPELINE_ATTEMPT_COUNT" =~ ^[1-9][0-9]*$ ]]
+          jq -e --arg key "$INPUT_RUN_KEY" --arg owner "$INPUT_LEASE_OWNER" \
+            --argjson attempt "$INPUT_PIPELINE_ATTEMPT_COUNT" '
+            .schemaVersion == 1 and .mode == "ordinary" and .status == "STOPPED" and
+            .runKey == $key and .leaseOwner == $owner and .attemptCount == $attempt and
+            (.renewalCount | type == "number" and . >= 1) and
+            .lastRenewalOutcome == "confirmed" and .unknownRenewalCount == 0
+          ' pipeline-window-lease-heartbeat.json >/dev/null
+
       - name: Mark pipeline window terminal status
         # When publish is delegated, only the publish workflow is allowed to
         # close the pipeline window. A collection failure or failed dispatch
         # still closes it as FAILED_RETRYABLE/BLOCKED_QUALITY here.
-        if: ${{ always() && needs.pipeline_window_gate.outputs.gate_enabled == 'true' && steps.publish_dispatch.outcome != 'success' && (needs.pipeline_window_gate.outputs.recovery_id != '' || steps.lease_heartbeat_wait.outcome == 'success') }}
+        if: ${{ always() && needs.pipeline_window_gate.outputs.gate_enabled == 'true' && steps.publish_dispatch.outcome != 'success' && (needs.pipeline_window_gate.outputs.recovery_id != '' || steps.heartbeat_proof.outcome == 'success') }}
         env:
           RESOLVED_TARGET_DATE: ${{ steps.target_binding.outputs.resolved_target_date }}
         shell: bash
