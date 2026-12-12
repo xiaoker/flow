@@ -903,7 +903,7 @@ jobs:
           set -euo pipefail
           ACTIVE_AFTER="dashboard-read-model-activation.json"
           if [[ -s penetration-read-model-activation.json ]]; then ACTIVE_AFTER="penetration-read-model-activation.json"; fi
-          python scripts/create_live_recovery_receipts.py \
+          python -m scripts.create_live_recovery_receipts \
             --plan recovery-execution.json \
             --expected-plan-hash "$INPUT_RECOVERY_PLAN_SHA256" \
             --attempt "$INPUT_RECOVERY_ATTEMPT_COUNT" \

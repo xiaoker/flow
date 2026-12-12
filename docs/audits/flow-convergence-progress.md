@@ -7,7 +7,13 @@ R2, D1, release, or receipt evidence.
 
 ## Current stage
 
-### 2026-12-11: 单次历史发布停止于固定 revision 计量缺口，本地修复中
+### 2026-12-12: Dec1 历史读回通过；Publisher 回执入口修复中
+
+PR #279 已合并部署 e28681e4。计划 06d879840ca5a6729fe40698e6f734c8d6b0bf787402ea3fc1f78eec65a121d8 登记 48945589386 成功，预算 6→7，旧 UNKNOWN 保留。Publisher 48945641396 仅一次，attempt 4。归档准备 READY/MEASURED；dashboard published_historical，正常日期读回 dashboard-published-date.json PASS，release:2026-12-01:bb44500f3dcda8f4，最新 Dec10 96799c5fd6807037 未动。7 份工件与预演逐字节一致，检查点压缩摘要不同但解压后完全一致；2w 560.941416、1m 1251.119872 亿份。不是浏览器验收、其他日期或长周期恢复证明。
+
+生产在脚本路径调用的延迟导入 scripts 时失败，回执未上传，FAILED_RETRYABLE/PAUSED，双开关已恢复 0。资源文件截至回执前 D1 56/12、Worker 71、R2 2149289 bytes A8/B58、Actions 2 分钟，不代表全程结算。模块入口用运行工件 16604334010 本地生成 dashboard/publish 两份 valid 回执，未写生产。不得重放 Publisher 或把本地回执视为已结案。合并修复只防新任务复发；旧任务需单独核验合法终态处理，禁止改写历史、清零 UNKNOWN 或直接上传。
+
+### 历史记录：2026-12-11 固定 revision 计量缺口
 
 用户授权计划0cdb7adf2a4026c211adb3f7ce3bbf427b1d98ce878c03d2d6e31b4e28702171的一次完整动作包。登记48751981429成功，预算revision5→6、旧UNKNOWN保留；唯一Publisher48752066977在43a41ef运行，claim后attempt3。准备报告实际READY：44归档读取（4固定revision/40其他），45Worker请求、5,084,920responsebytes；但measurementStatus=UNKNOWN、D1/R2计量null，精确计量断言退出，未候选上传/历史激活。失败ZIP16504830154在/private/tmp/flow-post278-publish-evidence.zip。估算和零debit不能冒充真实消耗。
 
