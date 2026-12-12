@@ -997,8 +997,28 @@ jobs:
         id: lease_heartbeat_wait
         wait: lease_heartbeat
 
+      - name: Verify stopped ordinary heartbeat
+        id: heartbeat_proof
+        if: ${{ always() && needs.publish_window_gate.outputs.gate_enabled == 'true' && inputs.recovery_id == '' }}
+        env:
+          WAIT_OUTCOME: ${{ steps.lease_heartbeat_wait.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A wait barrier may have no step context. Never infer success
+          # from an absent outcome: require the stopped owner's evidence.
+          [[ -z "$WAIT_OUTCOME" || "$WAIT_OUTCOME" == "success" ]] || exit 1
+          [[ "$INPUT_PIPELINE_ATTEMPT_COUNT" =~ ^[1-9][0-9]*$ ]]
+          jq -e --arg key "$INPUT_RUN_KEY" --arg owner "$INPUT_LEASE_OWNER" \
+            --argjson attempt "$INPUT_PIPELINE_ATTEMPT_COUNT" '
+            .schemaVersion == 1 and .mode == "ordinary" and .status == "STOPPED" and
+            .runKey == $key and .leaseOwner == $owner and .attemptCount == $attempt and
+            (.renewalCount | type == "number" and . >= 1) and
+            .lastRenewalOutcome == "confirmed" and .unknownRenewalCount == 0
+          ' pipeline-window-lease-heartbeat.json >/dev/null
+
       - name: Mark pipeline window terminal status
-        if: ${{ always() && needs.publish_window_gate.outputs.gate_enabled == 'true' && (inputs.recovery_id != '' || steps.lease_heartbeat_wait.outcome == 'success') }}
+        if: ${{ always() && needs.publish_window_gate.outputs.gate_enabled == 'true' && (inputs.recovery_id != '' || steps.heartbeat_proof.outcome == 'success') }}
         env:
           FLOW_INGEST_API_KEY: ${{ secrets.FLOW_INGEST_API_KEY }}
           FLOW_CF_ACCESS_CLIENT_ID: ${{ secrets.FLOW_CF_ACCESS_CLIENT_ID }}

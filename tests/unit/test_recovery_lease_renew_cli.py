@@ -379,8 +379,31 @@ def test_collect_and_publish_workflows_start_and_stop_ordinary_heartbeat():
     assert publish_start < publish_confirm < publish_download < publish_stop < publish_wait < publish_terminal
     assert "expectedAttemptCount" in collect and "attempt_count" in collect
     assert "attempt_count" in publish
-    assert "steps.lease_heartbeat_wait.outcome == 'success'" in collect
-    assert "steps.lease_heartbeat_wait.outcome == 'success'" in publish
+    for workflow in (collect, publish):
+        assert workflow.index("wait: lease_heartbeat") < workflow.index("id: heartbeat_proof") < workflow.index("Mark pipeline window terminal status")
+        assert "WAIT_OUTCOME: ${{ steps.lease_heartbeat_wait.outcome }}" in workflow
+        assert "steps.heartbeat_proof.outcome == 'success'" in workflow
+
+
+@pytest.mark.parametrize("path", [COLLECT_WORKFLOW, PUBLISH_WORKFLOW])
+def test_ordinary_terminal_requires_confirmed_stop_even_without_wait_context(tmp_path, path):
+    block = path.read_text().split("id: heartbeat_proof", 1)[1].split("      - name:", 1)[0]
+    shell = textwrap.dedent(block.split("run: |\n", 1)[1])
+    env = dict(os.environ, INPUT_RUN_KEY="window", INPUT_LEASE_OWNER="owner", INPUT_PIPELINE_ATTEMPT_COUNT="3")
+    proof = dict(schemaVersion=1, mode="ordinary", status="STOPPED", runKey="window",
+                 leaseOwner="owner", attemptCount=3, renewalCount=1,
+                 lastRenewalOutcome="confirmed", unknownRenewalCount=0)
+    def accepts(wait="", **changes):
+        (tmp_path / "pipeline-window-lease-heartbeat.json").write_text(json.dumps({**proof, **changes}))
+        return subprocess.run(["bash", "-c", shell], cwd=tmp_path,
+                              env=dict(env, WAIT_OUTCOME=wait), timeout=5).returncode == 0
+    assert accepts() and accepts("success")
+    for outcome in ("failure", "cancelled", "skipped"):
+        assert not accepts(outcome)
+    for changes in (dict(status="RUNNING"), dict(status="FAILED"), dict(status="DEADLINE"),
+                    dict(runKey="other"), dict(leaseOwner="other"), dict(attemptCount=2),
+                    dict(renewalCount=0), dict(lastRenewalOutcome="unknown"), dict(unknownRenewalCount=1)):
+        assert not accepts(**changes)
 
 
 def _publisher_heartbeat_shell(tmp_path, *, gate="true", recovery="", confirm=False, attempt="2"):

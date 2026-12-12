@@ -247,11 +247,32 @@ def test_rolling_production_bundle_is_verified_and_bound_only_after_activation()
         collect.index("- name: Verify immutable collection source bundle")]
     assert "vars.FLOW_ROLLING_PERIODS_ENABLED == '1'" in preparation
     assert "needs.pipeline_window_gate.outputs.window_name == 'reconcile'" in preparation
+    condition = preparation.split("if: ", 1)[1].splitlines()[0]
+    assert "window_name" not in condition and "inputs.recovery_id == ''" in condition
+    assert "steps.collection.outputs.pending != 'true'" in condition
+    assert "steps.collection.outputs.phase0_gate != 'blocked'" in condition
+    assert "ALLOW_COLD_START: ${{ needs.pipeline_window_gate.outputs.window_name == 'reconcile' }}" in preparation
+    assert preparation.index('"$ALLOW_COLD_START" == "true"') < preparation.index('BOOTSTRAP_ARGS+=(--bootstrap)')
     assert "continue-on-error" not in preparation
     assert "cmp -s rolling-prepared/dashboard-snapshot.json dashboard-snapshot.json" in preparation
     gate = collect[collect.index("- name: Claim or skip pipeline window"):collect.index("  recovery_execution_contract:")]
     assert "Rolling publication requires the leased delegated Publisher" in gate
     assert gate.index("Rolling publication requires") < gate.index("/claim")
+
+
+@pytest.mark.parametrize("window,bootstrap,allowed", [
+    ("morning", False, True), ("evening", False, True), ("reconcile", True, True),
+    ("morning", True, False), ("evening", True, False),
+])
+def test_rolling_window_preparation_arguments(window, bootstrap, allowed):
+    block = COLLECT_WORKFLOW.read_text().split("- name: Prepare rolling proof from the active published checkpoint", 1)[1]
+    shell = block.split("run: |", 1)[1].split("          if [[ -s rolling-prepared", 1)[0]
+    result = subprocess.run(["bash", "-c", 'python() { echo "$@"; }\n' + textwrap.dedent(shell)],
+        capture_output=True, text=True, timeout=5, env=dict(os.environ, INPUT_WINDOW_NAME=window,
+        INPUT_ROLLING_BOOTSTRAP=str(bootstrap).lower(), ALLOW_COLD_START=str(window == "reconcile").lower()))
+    assert (result.returncode == 0) == allowed
+    assert ("scripts/prepare_rolling_etf_publication.py" in result.stdout) == allowed
+    assert ("--bootstrap" in result.stdout) == (allowed and bootstrap)
 
 
 def test_date_major_recovery_chain_has_explicit_configured_timeouts() -> None:

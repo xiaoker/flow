@@ -7,7 +7,13 @@ R2, D1, release, or receipt evidence.
 
 ## Current stage
 
-### 2026-12-12: Dec1 历史读回通过；Publisher 回执入口修复中
+### 2026-12-12: 普通窗口滚动续算与终态修复（本地，未切生产）
+
+基线 PR #280 ac6c058 已合并，主干 CI 48947589975 通过。Dec10 正式看板 96799c5fd6807037 未附滚动证明，2w 有值、1m 为空。48836204247 官方日历 Nov11–Dec10，按采集包固定 SSE Dec9/10 修订，44 份输入冷算 42 节点，2w 1719/3.255450、1m 1695/837.384534 亿份。另用 Dec1 检查点模拟 active 接 Dec2，6 次读取，42 节点与冷算相同。以上不代表线上续算成功。
+
+48837239799 等待心跳成功却跳过终态。Collector 未委托、Publisher 普通任务改用独立步骤核验 STOPPED、持有者、代次和续租结果；明确失败不放行。已委托的 Collector 不结案，恢复任务仍走原合同。FLOW_ROLLING_PERIODS_ENABLED 未开启。打开后早晚仅增量（每次最多 23 Worker 请求、4 MB 响应），仅 reconcile 可冷启动（46 请求、32 MB），不含发布和绑定开销。无证明时保留现有明确不可用语义，不能保证每次资料缺失仍有数值。投产前另核预算、授权；验收须核实 READY、最新激活、BOUND、次日续算及终态，不能仅看工作流成功。切回 0 仅停用后续滚动准备。无生产写入，不重跑旧任务，不补结算。
+
+### 历史记录：Dec1 历史读回通过；Publisher 回执入口已由 #280 修复
 
 PR #279 已合并部署 e28681e4。计划 06d879840ca5a6729fe40698e6f734c8d6b0bf787402ea3fc1f78eec65a121d8 登记 48945589386 成功，预算 6→7，旧 UNKNOWN 保留。Publisher 48945641396 仅一次，attempt 4。归档准备 READY/MEASURED；dashboard published_historical，正常日期读回 dashboard-published-date.json PASS，release:2026-12-01:bb44500f3dcda8f4，最新 Dec10 96799c5fd6807037 未动。7 份工件与预演逐字节一致，检查点压缩摘要不同但解压后完全一致；2w 560.941416、1m 1251.119872 亿份。不是浏览器验收、其他日期或长周期恢复证明。
 
