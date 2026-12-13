@@ -1142,10 +1142,12 @@ def estimate_recovery_budget(
     # Independent retained-source preparation is additional work, not covered
     # by the legacy publish-stage default. Its reviewed allocation is pinned
     # in the same immutable recovery plan; missing counters are never zero.
-    has_preparation = (isinstance(scope.budget_manifest, Mapping)
-                       and "rollingPreparation" in scope.budget_manifest)
-    if has_preparation:
-        preparation = scope.budget_manifest["rollingPreparation"]
+    allocations = [name for name in ("rollingPreparation", "archiveRollingSource")
+                   if isinstance(scope.budget_manifest, Mapping) and name in scope.budget_manifest]
+    if len(allocations) > 1:
+        raise RecoveryContractError("rolling_preparation_conflict")
+    if allocations:
+        preparation = scope.budget_manifest[allocations[0]]
         preparation = _require_mapping(preparation, "invalid_rolling_preparation")
         resources = _require_mapping(preparation.get("resourcesUpperBound"),
                                      "rolling_preparation_resources_missing")

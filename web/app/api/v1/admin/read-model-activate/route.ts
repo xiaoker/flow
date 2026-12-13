@@ -80,6 +80,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "invalid_history_publication_intent" }, { status: 422 });
   }
   const publishHistory = value.publishHistory === true;
+  const fenced = value.historyBase !== undefined || value.historyActive !== undefined;
+  if (fenced && (!publishHistory || value.slot !== "dashboard" ||
+      typeof value.historyBase !== "string" || !value.historyBase ||
+      typeof value.historyActive !== "string" || !value.historyActive)) {
+    return NextResponse.json({ error: "invalid_history_fence" }, { status: 422 });
+  }
   const releaseId = typeof value.releaseId === "string" ? value.releaseId : "";
   const expectedAsOf = typeof value.asOf === "string" ? value.asOf : null;
   const expectedSlot = value.slot === undefined ? null : value.slot;
@@ -133,6 +139,10 @@ export async function POST(request: Request) {
       "SELECT release_id,as_of FROM active_release WHERE slot=? LIMIT 1",
     ).bind(parsedSlot).first<Active>();
     const activeBefore = publishHistory ? await readActive() : null;
+    if (fenced && (!activeBefore || row.as_of >= activeBefore.as_of ||
+        activeBefore.release_id !== value.historyActive || parsedSlot !== "dashboard")) {
+      return NextResponse.json({ error: "historical_pointer_conflict" }, { status: 409 });
+    }
     if (publishHistory && row.status === "ACTIVE" && activeBefore?.release_id === row.release_id
         && activeBefore.as_of === row.as_of) {
       return NextResponse.json({ status: "activated", releaseId: row.release_id, asOf: row.as_of,
@@ -148,12 +158,17 @@ export async function POST(request: Request) {
       await runtime.DB.prepare(`UPDATE release_manifest SET status='SUPERSEDED'
         WHERE release_id=? AND as_of=? AND manifest_sha256=? AND status='STAGED'
           AND EXISTS (SELECT 1 FROM active_release WHERE slot=? AND release_id=? AND as_of>?)
+          AND (? IS NULL OR ? = (SELECT release_id FROM release_manifest
+            WHERE as_of=? AND status IN ('ACTIVE','SUPERSEDED')
+              AND COALESCE(json_extract(manifest_json,'$.slot'),'dashboard')='dashboard'
+            ORDER BY COALESCE(observed_at,json_extract(manifest_json,'$.observedAt'),'') DESC,created_at DESC LIMIT 1))
           AND NOT EXISTS (SELECT 1 FROM release_manifest h
             WHERE h.as_of=? AND h.status IN ('ACTIVE','SUPERSEDED') AND h.release_id<>?
               AND (json_extract(h.manifest_json,'$.slot')=? OR (?='dashboard' AND json_extract(h.manifest_json,'$.slot') IS NULL))
               AND (COALESCE(h.observed_at,json_extract(h.manifest_json,'$.observedAt'),'')>?
                 OR (COALESCE(h.observed_at,json_extract(h.manifest_json,'$.observedAt'),'')=? AND h.created_at>=?)))`)
         .bind(row.release_id, row.as_of, row.manifest_sha256, parsedSlot, activeBefore.release_id, row.as_of,
+          value.historyBase ?? null, value.historyBase ?? null, row.as_of,
           row.as_of, row.release_id, parsedSlot, parsedSlot, observedAt, observedAt, row.created_at).run();
       const selected = await runtime.DB.prepare(`SELECT release_id FROM release_manifest
         WHERE as_of=? AND status IN ('ACTIVE','SUPERSEDED')

@@ -136,7 +136,7 @@ def _input_objects(
     """
 
     objects: list[dict[str, Any]] = []
-    if evidence.get("provenance", {}).get("contractVersion") in {"flow-retained-source-evidence-v1", "flow-ordinary-source-reuse-v1"}:
+    if evidence.get("provenance", {}).get("contractVersion") in {"flow-retained-source-evidence-v1", "flow-ordinary-source-reuse-v1", "flow-r2-rolling-source-v1"}:
         objects.extend(evidence.get("retainedInputObjects", []))
     archive = evidence.get("historyArchive")
     if isinstance(archive, dict):
@@ -225,6 +225,15 @@ def main() -> None:
     if not evidence_path.is_file():
         raise ValueError("recovery_evidence_missing")
     evidence = _read(evidence_path)
+    if isinstance(scope.budget_manifest, dict) and "archiveRollingSource" in scope.budget_manifest:
+        from scripts.rebuild_archived_dashboard import verify_delivery
+        verify_delivery(_read(args.plan), args.source_dir, scope.plan_hash, args.attempt,
+                        args.producer_build_sha, evidence["collectorRunId"])
+        result = _read(args.active_after)
+        expected = scope.budget_manifest["archiveRollingSource"]["activeReleaseId"]
+        if (result.get("status") != "published_historical" or result.get("activeReleaseId") != expected
+                or result.get("activeBeforeReleaseId") != expected):
+            raise ValueError("archive_history_activation_mismatch")
     if ordinary:
         from scripts.resume_publish_source import ordinary_source_evidence
         if evidence != ordinary_source_evidence(_read(args.plan), args.source_dir):

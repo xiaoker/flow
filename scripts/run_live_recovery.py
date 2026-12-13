@@ -1123,6 +1123,30 @@ def run_live_recovery(
             status="BLOCKED_QUALITY",
         )
     target = scope.data_dates[0]
+    if isinstance(scope.budget_manifest, dict) and "archiveRollingSource" in scope.budget_manifest:
+        from scripts.rebuild_archived_dashboard import collect_archive
+        from trading_desk.bounded_http import BoundedHTTPExchange, BoundedHTTPError
+
+        origin = urlparse(base_url)
+        if base_url.rstrip("/") != "https://flow.xiaoker.com" and not (
+            allow_loopback_fixture and origin.scheme == "http" and origin.hostname == "127.0.0.1"
+            and origin.netloc == f"127.0.0.1:{origin.port}" and not origin.path
+            and not origin.query and not origin.fragment
+        ):
+            raise LiveRecoveryError("live_recovery_archive_origin_invalid")
+        if not expected_plan_hash or preflight_only:
+            raise LiveRecoveryError("rolling_archive_requires_bound_execution")
+        session = BudgetedRateLimitedSession(build_session(HttpSettings(total_retries=0)),
+            maximum=scope.max_requests, min_interval_seconds=2)
+        exchange = BoundedHTTPExchange(session)
+        auth = _auth_headers()
+        try:
+            return collect_archive(scope, producer_build_sha, attempt,
+                _safe_root(workspace_root, scope.artifact_root, "artifact_root"),
+                base_url.rstrip("/"), exchange, auth,
+                lambda ref: _read_verified_archive_object(exchange, base_url, auth, ref))
+        except BoundedHTTPError as exc:
+            raise LiveRecoveryError("archive_transport_failed", status="FAILED_RETRYABLE") from exc
     if preflight_only and (plan.get("budgetManifest", {}).get("archivePhase0Source") is None
             or set(scope.required_stages) != {"dashboard", "publish"}):
         raise LiveRecoveryError("archive_preflight_requires_single_core_archive")

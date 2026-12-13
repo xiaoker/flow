@@ -1,0 +1,186 @@
+from copy import deepcopy
+
+import pytest
+
+from scripts.rebuild_archived_dashboard import (
+    build_market_read_models, digest, encode, preserve, restore,
+)
+from test_read_models import _snapshot, _market_history
+
+
+def archive():
+    s = _snapshot()
+    s.update(publication={"status": "confirmed"}, etfStockFlow={"basis": {
+        "shareDate": s["asOf"], "pcfDate": "2026-08-07"}})
+    for i in s["etfTerminal"]["instruments"]:
+        i.update(nav=1, navDate=s["asOf"], shares=100)
+    history = _market_history()["rows"]
+    p, m = build_market_read_models(s, market_history=history, require_materialized=True)
+    raw = encode(s)
+    return [s["asOf"], m["releaseId"], m, digest(raw), raw, encode(p["bootstrap"]),
+            encode(p["radar"]), history]
+
+
+def test_expired_artifact_restores_from_exact_published_inputs():
+    args = archive()
+    s = restore(*args)
+    assert s["etfStockFlow"]["basis"]["pcfDate"] == "2026-08-07"
+    assert s["marginSeries"]
+    for idx in (0, 1, 3, 4, 5, 6):
+        bad = args.copy()
+        bad[idx] += b" " if isinstance(bad[idx], bytes) else "0"
+        with pytest.raises(ValueError):
+            restore(*bad)
+    args[-1][0]["margin_balance"] += 1
+    with pytest.raises(ValueError, match="projection"):
+        restore(*args)
+
+
+def test_only_missing_cells_may_change():
+    old = {"groupPeriods": [], "instruments": [{"market": "SSE", "code": "001",
+        "periods": {"2w": 0, "1m": None}, "estimatedCashPeriods": {"2w": 3}}]}
+    new = deepcopy(old)
+    row = new["instruments"][0]
+    row["periods"]["1m"] = 4
+    preserve(old, new)
+    row["periods"]["2w"] = 1
+    with pytest.raises(ValueError, match="known_value"):
+        preserve(old, new)
+    row["periods"]["2w"] = 0
+    row["estimatedCashPeriods"]["2w"] = None
+    with pytest.raises(ValueError, match="known_value"):
+        preserve(old, new)
+
+
+def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch):
+    import base64
+    import json
+    import os
+    from pathlib import Path
+    import subprocess
+    import requests
+    from scripts.activate_read_models import activate, verify_published_date
+    from scripts.publish_read_models import build_upload_body
+    from scripts.rebuild_archived_dashboard import CONTRACT, replay, verify_delivery
+    from scripts.run_live_recovery import run_live_recovery
+    from trading_desk.etf_rolling_refs import unpack_rolling_checkpoint
+    from trading_desk.recovery_execution import build_recovery_plan
+    from test_etf_rolling_anchor import rolling_production_fixture
+    from test_historical_publication import AUTH
+
+    base, inputs = rolling_production_fixture()
+    day = base["asOf"]
+    cal = inputs["calendar"]
+    base["etfStockFlow"] = {"basis":{"shareDate":day,"pcfDate":"2026-08-06"}}
+    for row in base["etfTerminal"]["instruments"]:
+        row.update(shares=2200000000, nav=1, navDate=day)
+    history = {"asOf":day, "rows":[]}
+    views, old = build_market_read_models(base, market_history=history, require_materialized=True)
+    _, latest = build_market_read_models(_snapshot(), require_materialized=True)
+    raw = encode(base)
+    snapshot = restore(day, old["releaseId"], old, digest(raw), raw,
+                       encode(views["bootstrap"]), encode(views["radar"]), history)
+    objects = {f"market-data/history/{day}/{digest(raw)}.json":raw}
+    for name in ("bootstrap","radar"):
+        objects[old["artifacts"][name]["key"]] = encode(views[name])
+    refs = []
+    for i, date in enumerate(cal["dates"], 1):
+        for source, code, name in (("sse","510300","沪深300ETF华泰柏瑞"),("szse","159915","创业板ETF易方达")):
+            key = f"market-data/normalized/{source}/etf_scale/{date}/{'a'*64}/data.csv"
+            data = f"trade_date,market,instrument_code,instrument_name,shares\n{date},{source.upper()},{code},{name},{i*100000000}\n".encode()
+            objects[key] = data
+            refs.append(dict(sourceId=source, tradeDate=date, objectKey=key, sha256=digest(data)))
+    local = tmp_path/"local"
+    replay(snapshot, cal, refs, history, lambda r: objects[r["objectKey"]], local)
+    wire = (local/"rolling-checkpoint.gz").read_bytes()
+    checkpoint, _, _ = unpack_rolling_checkpoint(wire, digest(wire))
+    build = "b"*64
+    recipe = dict(contract=CONTRACT, manifest=old, activeReleaseId=latest["releaseId"],
+        resourcesUpperBound=dict(d1RowsRead=2000,d1RowsWritten=0,workerRequests=49,
+                                 actionsMinutes=25,r2ClassB=47,r2ClassA=0,r2Bytes=0),
+        snapshotSha256=digest(raw), sourceSha256=digest(encode(snapshot)), producerBuildSha=build,
+        cacheSha256=checkpoint["cacheSha256"], calendar=cal, refs=refs)
+    key = f"daily-market-data:{day}:reconcile:v1"
+    plan = build_recovery_plan(campaign_id="test",recovery_id="fixture-r2",run_key=key,
+        data_dates=[day],required_stages=["dashboard","publish"],artifact_root=".recovery/archive",
+        state_dir=".recovery/archive/state",max_dates=1,max_requests=49,deadline="2099-12-31T00:00:00.000Z",
+        budget_manifest={"archiveRollingSource":recipe})
+    def seed(name, value):
+        path = tmp_path/name
+        path.write_bytes(encode(value))
+        return str(path)
+    env = dict(os.environ, FLOW_FULL_FIXTURE_RUN_KEY=key, FLOW_FULL_FIXTURE_TARGET=day,
+        FLOW_FULL_FIXTURE_OWNER="fixture-owner", FLOW_FULL_FIXTURE_REQUEST_LIMIT="140",
+        FLOW_FIXTURE_ARCHIVE_BASE="1", FLOW_FULL_FIXTURE_ACTIVE_MANIFEST=seed("active",latest),
+        FLOW_FULL_FIXTURE_EXTRA_RELEASE=seed("old",dict(manifest=old,status="SUPERSEDED")),
+        FLOW_FULL_FIXTURE_HISTORY_INPUTS=seed("inputs",[dict(key=k,sha256=digest(v),
+            base64=base64.b64encode(v).decode()) for k,v in objects.items()]))
+    for name, value in dict(FLOW_INGEST_API_KEY="fixture-only", FLOW_CF_ACCESS_CLIENT_ID="fixture-id",
+                            FLOW_CF_ACCESS_CLIENT_SECRET="fixture-secret",GITHUB_RUN_ID="123").items():
+        monkeypatch.setenv(name,value)
+    monkeypatch.setattr("scripts.run_live_recovery.time.sleep",lambda _:None)
+    proc = subprocess.Popen(["node","--experimental-strip-types",
+        str(Path(__file__).parents[2]/"web/tests/fixtures/full-pipeline-server.mjs")],
+        env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    try:
+        port = proc.stdout.readline().strip()
+        assert port.isdigit(), proc.stderr.read()
+        origin = "http://127.0.0.1:"+port
+        result = run_live_recovery(plan=plan,expected_plan_hash=plan["planHash"],attempt=1,
+            producer_build_sha=build,workspace_root=tmp_path,base_url=origin,allow_loopback_fixture=True)
+        assert result["requestCount"] == 49
+        bundle = tmp_path/".recovery/archive/source-bundle"
+        verify_delivery(plan,bundle,plan["planHash"],1,build,"123")
+        with pytest.raises(ValueError, match="delivery_mismatch"):
+            verify_delivery(plan,bundle,plan["planHash"],2,build,"123")
+        stats = requests.get(origin+"/fixture/stats",headers=AUTH,timeout=5).json()
+        assert stats["r2Put"] == 0 and stats["r2Get"] == 47
+        assert (bundle/"rolling-checkpoint.gz").read_bytes() == wire
+        payloads, manifest = build_market_read_models(snapshot,market_history=history,
+            require_materialized=True,producer_build_sha=build,previous_manifest=latest,
+            rolling_publication_input=dict(calendar=cal,checkpoint=wire,checkpoint_sha256=digest(wire),
+                calculation_version=checkpoint["calculationVersion"]))
+        for i,(name,desc) in enumerate(manifest["artifacts"].items()):
+            body = build_upload_body(manifest,name,desc,encode(payloads[name]),finalize=i==6,
+                                     activation_mode="stage_only")
+            response = requests.post(origin+"/api/v1/admin/read-model-import",json=body,headers=AUTH,timeout=10)
+            assert response.status_code == 200, response.text
+        def publish(previous,active):
+            return activate(origin,release_id=manifest["releaseId"],as_of=day,publish_history=True,
+                            history_base=previous,history_active=active)
+        with pytest.raises(RuntimeError,match="409"):
+            publish("wrong",latest["releaseId"])
+        with pytest.raises(RuntimeError,match="409"):
+            publish(old["releaseId"],"wrong")
+        activation = publish(old["releaseId"],latest["releaseId"])
+        assert activation["status"] == "published_historical"
+        proof = verify_published_date(origin,manifest=manifest,active_release_id=latest["releaseId"])
+        assert proof["status"] == "PASS"
+        import sys
+        from scripts.create_live_recovery_receipts import main as receipts
+        from trading_desk.recovery_execution import estimate_recovery_budget, validate_recovery_plan
+        from test_recovery_execution import CONFIG
+        scope = validate_recovery_plan(plan)
+        report = estimate_recovery_budget(scope=scope, config=CONFIG, retry_attempts=1)
+        assert report["decision"] == "unknown_metrics"
+        assert report["estimate"]["r2ClassB"] >= 47
+        (tmp_path/"read-models-dashboard").mkdir()
+        seed("read-models-dashboard/manifest.json",manifest)
+        seed("dashboard-published-date.json",proof)
+        out = tmp_path/".recovery/receipts"
+        metrics = dict(recipe["resourcesUpperBound"],measurementStatus="MEASURED",
+                       measuredAt="2026-10-03T02:00:00.000Z")
+        monkeypatch.setattr(sys,"argv",["receipts","--plan",seed("plan",plan),
+            "--expected-plan-hash",plan["planHash"],"--attempt","1","--producer-build-sha",build,
+            "--source-dir",str(bundle),"--models-dir",str(tmp_path),"--evidence-dir",str(tmp_path),
+            "--resource-metrics",seed("metrics",metrics),"--publish-run-id","456",
+            "--active-before",str(bundle/"previous-release.json"),
+            "--active-after",seed("dashboard-read-model-activation.json",activation),"--output-dir",str(out)])
+        receipts()
+        for stage in ("dashboard","publish"):
+            receipt = json.loads((out/(stage+".json")).read_bytes())
+            assert len(receipt["inputObjects"]) == 46
+            assert receipt["historical"]["activeBefore"] == receipt["historical"]["activeAfter"] == latest["releaseId"]
+    finally:
+        proc.terminate()
+        proc.communicate(timeout=10)

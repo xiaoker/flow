@@ -463,6 +463,11 @@ jobs:
             fi
             SOURCE_ROOT="$(dirname "${SNAPSHOTS[0]}")"
             cp "${SNAPSHOTS[0]}" "$SNAPSHOT"
+            if [[ -n "$INPUT_RECOVERY_ID" ]] && jq -e '.budgetManifest | type == "object" and has("archiveRollingSource")' recovery-execution.json >/dev/null; then
+              for file in rolling-publication-input.json rolling-checkpoint.gz rolling-calendar.json; do
+                cp "$SOURCE_ROOT/$file" "$ROOT/$file"
+              done
+            fi
             for file in dashboard-snapshot-base.json etf-flow-state.json stock-flow-gate.json stock-flow-catalog.json stock-flow-history.json stock-flow-history-status.json stock-flow-fetch-report.json pcf-inventory.json market-history.json previous-release.json recovery-evidence.json; do
               if [[ -s "$SOURCE_ROOT/$file" ]]; then cp "$SOURCE_ROOT/$file" "$ROOT/$file"; fi
             done
@@ -544,9 +549,28 @@ jobs:
           tests/unit/test_read_model_slots.py
 
       - name: Materialize source files
+        env:
+          ARCHIVE_COLLECTOR_RUN: ${{ inputs.source_run_id }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ -s .collection-source/recovery-evidence.json ]] && jq -e '.provenance.contractVersion == "flow-r2-rolling-source-v1"' .collection-source/recovery-evidence.json >/dev/null; then
+            test -n "$INPUT_RECOVERY_ID"
+            jq -e '.budgetManifest.archiveRollingSource.contract == "flow-r2-rolling-source-v1"' recovery-execution.json >/dev/null
+          fi
+          if [[ -n "$INPUT_RECOVERY_ID" ]] && jq -e '.budgetManifest | type == "object" and has("archiveRollingSource")' recovery-execution.json >/dev/null; then
+            test "$INPUT_RESUME_EXISTING_SOURCE" = false
+            test "$INPUT_RECOVERY_STAGE" = publish
+            test "$INPUT_TARGET_DATE" = "$INPUT_RECOVERY_DATA_DATE"
+            python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from scripts.rebuild_archived_dashboard import verify_delivery
+          verify_delivery(json.loads(Path("recovery-execution.json").read_bytes()), Path(".collection-source"),
+              os.environ["INPUT_RECOVERY_PLAN_SHA256"], int(os.environ["INPUT_RECOVERY_ATTEMPT_COUNT"]),
+              os.environ["PRODUCER_BUILD_SHA"], os.environ["ARCHIVE_COLLECTOR_RUN"])
+          PY
+          fi
           cp .collection-source/dashboard-snapshot.json dashboard-snapshot.json
           for file in dashboard-snapshot-base.json etf-flow-state.json stock-flow-gate.json stock-flow-catalog.json stock-flow-history.json stock-flow-history-status.json market-history.json previous-release.json history-bundle.json ingest-bundle.json source-readiness.json source-readiness-response.json; do
             if [[ -s ".collection-source/$file" ]]; then cp ".collection-source/$file" "$file"; fi
@@ -801,6 +825,10 @@ jobs:
           HISTORY_ARGS=()
           if [[ -n "$INPUT_RECOVERY_ID" ]]; then
             HISTORY_ARGS=(--publish-history --read-model-manifest read-models-dashboard/manifest.json --readback-output dashboard-published-date.json)
+            if jq -e '.budgetManifest | type == "object" and has("archiveRollingSource")' recovery-execution.json >/dev/null; then
+              HISTORY_ARGS+=(--history-base "$(jq -er '.budgetManifest.archiveRollingSource.manifest.releaseId' recovery-execution.json)"
+                --history-active "$(jq -er '.budgetManifest.archiveRollingSource.activeReleaseId' recovery-execution.json)")
+            fi
           fi
           python scripts/activate_read_models.py \
             --release-id "$RELEASE_ID" \
