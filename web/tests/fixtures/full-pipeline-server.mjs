@@ -42,7 +42,8 @@ if (process.env.FLOW_FULL_FIXTURE_EXTRA_RELEASE) {
   const { manifest, status } = JSON.parse(bytes);
   if (!["STAGED", "SUPERSEDED"].includes(status)) throw new Error("extra release seed status invalid");
   db.prepare("INSERT INTO release_manifest (release_id,as_of,schema_version,manifest_sha256,manifest_json,status,created_at) VALUES (?,?,?,?,?,?,?)")
-    .run(manifest.releaseId,manifest.asOf,manifest.schemaVersion,manifest.manifestSha256,JSON.stringify(manifest),status,NOW);
+    .run(manifest.releaseId,manifest.asOf,manifest.schemaVersion,manifest.manifestSha256,JSON.stringify(manifest),status,
+      process.env.FLOW_FIXTURE_ARCHIVE_BASE === "1" ? "2026-09-01T00:00:00Z" : NOW);
 }
 if (process.env.FLOW_FULL_FIXTURE_ACTIVE_MANIFEST) {
   if (!historyInputs) throw new Error("active seed requires isolated history fixture");
@@ -124,9 +125,16 @@ if (historyInputs) {
   let total = 0;
   for (const item of seeds) {
     const bytes = Buffer.from(item.base64,"base64"); total += bytes.length;
-    if (!/^market-data\/(raw|normalized)\//.test(item.key) || bytes.length > 2_000_000 || total > 32_000_000
+    const archived = process.env.FLOW_FIXTURE_ARCHIVE_BASE === "1" && /^market-data\/(history|releases)\//.test(item.key);
+    if ((!archived && !/^market-data\/(raw|normalized)\//.test(item.key)) || bytes.length > 2_000_000 || total > 32_000_000
         || createHash("sha256").update(bytes).digest("hex") !== item.sha256 || objects.has(item.key)) throw new Error("fixture seed invalid");
-    objects.set(item.key,{bytes,customMetadata:{sha256:item.sha256}});
+    const [, , asOf, releaseId] = item.key.split("/");
+    objects.set(item.key,{bytes,customMetadata:{sha256:item.sha256,
+      ...(archived && item.key.startsWith("market-data/releases/") ? {asOf,releaseId} : {})}});
+    if (archived && item.key.startsWith("market-data/history/")) {
+      db.prepare("INSERT INTO historical_snapshot(as_of,observed_at,snapshot_sha256,r2_object_key,manifest_key,source_count,quality_pass,quality_warn,quality_fail,created_at) VALUES(?,?,?,?,?,2,1,0,0,?)")
+        .run(target,NOW,item.sha256,item.key,"fixture",NOW);
+    }
   }
 }
 if (plan && !preparation) {

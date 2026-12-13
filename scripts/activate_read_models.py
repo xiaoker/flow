@@ -30,7 +30,12 @@ def activate(
     timeout: float = 30.0,
     metrics: dict[str, int] | None = None,
     publish_history: bool = False,
+    history_base: str | None = None,
+    history_active: str | None = None,
 ) -> dict[str, Any]:
+    if history_base is not None or history_active is not None:
+        if not (publish_history and slot == "dashboard" and history_base and history_active):
+            raise ValueError("history_fence_invalid")
     if type(publish_history) is not bool:
         raise ValueError("invalid_history_publication_intent")
     root = base_url.rstrip("/")
@@ -46,7 +51,8 @@ def activate(
         f"{root}/api/v1/admin/read-model-activate",
         headers=headers,
         json={"releaseId": release_id, "asOf": as_of, "slot": slot,
-              **({"publishHistory": True} if publish_history else {})},
+              **({"publishHistory": True} if publish_history else {}),
+              **({"historyBase": history_base, "historyActive": history_active} if history_base else {})},
         timeout=timeout,
         allow_redirects=False,
     )
@@ -57,6 +63,10 @@ def activate(
     if not isinstance(payload, dict) or payload.get("releaseId") != release_id or payload.get("asOf") != as_of or payload.get("slot", "dashboard") != slot:
         raise RuntimeError(f"candidate activation response identity mismatch: {payload}")
     allowed = {"activated", "staged_older_than_active", "staged_stale_revision"}
+    if history_base and (payload.get("status") != "published_historical"
+            or payload.get("activeReleaseId") != history_active
+            or payload.get("activeBeforeReleaseId") != history_active):
+        raise RuntimeError("history_fence_conflict")
     if publish_history:
         allowed.add("published_historical")
     if payload.get("status") not in allowed:
@@ -145,6 +155,8 @@ def main() -> None:
     parser.add_argument("--metrics-output", type=Path, help="Optional measured Worker request counter")
     parser.add_argument("--publish-history", action="store_true", help="Explicitly publish older dates without moving latest; verify normal reads")
     parser.add_argument("--read-model-manifest", type=Path)
+    parser.add_argument("--history-base")
+    parser.add_argument("--history-active")
     parser.add_argument("--readback-output", type=Path)
     args = parser.parse_args()
     manifest = None
@@ -167,6 +179,7 @@ def main() -> None:
                 timeout=args.timeout,
                 metrics=metrics,
                 publish_history=args.publish_history,
+                history_base=args.history_base, history_active=args.history_active,
             )
             if args.publish_history:
                 if result.get("status") not in {"activated", "published_historical"}:

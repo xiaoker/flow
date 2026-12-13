@@ -67,7 +67,8 @@ def main() -> None:
     totals = {
         "workerRequests": source_requests,
         "r2ClassA": 0,
-        "r2ClassB": 0,
+        # 44 exact partitions, one history snapshot and two dated views.
+        "r2ClassB": 47 if source.get("provenance", {}).get("contractVersion") == "flow-r2-rolling-source-v1" else 0,
         # ``r2Bytes`` below is the measured client payload transferred to
         # Worker-backed R2 writes.  The source bundle itself is an Actions
         # artifact and must not be mistaken for R2 storage usage.

@@ -521,6 +521,8 @@ jobs:
           echo "PRODUCER_BUILD_SHA=$PRODUCER_BUILD_SHA" >> "$GITHUB_ENV"
 
       - name: Run bounded live recovery with lease renewal
+        env:
+          PYTHONPATH: "src:."
         shell: bash
         run: |
           set -euo pipefail

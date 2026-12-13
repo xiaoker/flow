@@ -7,7 +7,27 @@ R2, D1, release, or receipt evidence.
 
 ## Current stage
 
-### 2026-12-12: #281 已合并，单窗口滚动准备未启用
+### 2026-12-13: R2 归档来源接入（本地集成通过，未发布）
+
+基于 #282 的 codex/r2-rolling-source；先核该 PR、CI 及部署，不得以本地结果代替在线验收。一次仅一个早于最新的 dashboard 日期。离线用 scripts/rebuild_archived_dashboard.py --help 所列固定输入，另传 --active-release-id 及 --producer-build-sha（合并主干完整 SHA 字符串的 SHA256），生成 archive-recipe.json。将经核定的 resourcesUpperBound 加入该对象作为 budgetManifest.archiveRollingSource，按原流程登记审批；maxDates=1，requiredStages=[dashboard,publish]，不传 publishSource、rollingPreparation 或 archivePhase0Source。不使用 resume_existing_source，走受控 Collector 新包和委托 Publisher。未授权不执行。
+
+仅来源部分：49 GET（44 份额、快照、两视图、最新、市场历史），47 次对象读取，不含控制、续租、发布、读回及回执。resourcesUpperBound 按现有七维估算逐次累加；准入下限不是账户余量或实测成本。控制响应不覆盖全部 D1 物理读写，未知占用保留。审批前重核当日选版、最新、部署和全任务用量，变更则重建计划。写入结果不明先读回，不直接重试。原摘要不符、已有值冲突或新旧指针变化禁止强行替换。合并触发 D1 待迁移应用及 Worker 部署，无新增迁移。
+
+上轮真实输入保留以下历史记录；本轮 /private/tmp 副本已不在，须从固定归档重新验证。本地 HTTP/SQLite 覆盖冷启动、错误代次拒绝、旧版/最新竞争拒绝、历史写入、七视图读回和两阶段回执；未核验线上接管。
+
+### 历史记录：2026-12-13 三包预演与六日源数据复核
+
+主干 c978c24 #282 CI 49003917480 通过。Dec14 北京时间 09:35 本机单窗口核验安排见 /private/tmp/flow-282-rolling-20261214.json，不等于已启用。普通任务完成、回执明确、开关确认清理或排除在途后才能另行授权历史写入。保留 UNKNOWN，不重复运行。
+
+Nov27、Nov30、Dec2 使用已核验 ZIP 15370263832、15523917910、15674894657（北京时间 Dec14 18:56、Dec16 02:31、Dec17 09:50 到期）。本机 Worker/SQLite 预演：各 44 分区，2w/1m 独立对账与 14 组合计分别 938.314308/1706.838222、625.361023/1399.341050、457.352446/861.997091 亿份；候选 QA、历史激活、七视图读回、重复激活无新增写入，模拟最新仍 Dec10。证据 /private/tmp/flow-282-triple。Nov30 原窗口后来绑定 Dec1，不改旧状态。未核准实际发布、租约及结算。
+
+Nov4/5/6/9/10/11 旧 Actions 包过期。本地 scripts/rebuild_archived_dashboard.py 以日期选版固定的 manifest、历史快照、bootstrap、radar、市场历史、官方日历及两市归档为输入，先核七视图及来源日期，再生成新滚动来源。六日 42 个原视图摘要匹配。不得冒充旧 Collector 或放宽 resume 校验。新来源正式接入、审批和线上验收未完成。
+
+更早缺口见 /private/tmp/flow-history-20260806-20261130.csv：Aug6–Nov30 共 77 日，21 日无可选版；56 日中 2w/1m 全空 25/34 日。Nov3 缺 Sep28 深市索引，Nov2 另缺 Sep24 两市；Aug28 缺版、旧归档未确定。缺索引不等于缺来源。
+
+六日冷启动与原生看板重建均通过，每日 44 引用、42 节点；磁盘读回检查点 789062–793595 字节，摘要匹配。仅 bootstrap/national/radar/rotation 哈希变化，已有份额值和金额不变。仅离线结果，未接入在线发布。Python 全量、Web lint、npm test（含 build，296 项）通过。
+
+### 历史记录：2026-12-12: #281 已合并，单窗口滚动准备未启用
 
 主干 c7d67d6f83f339cd110601273fcd4f28873fc80c CI 48983481014 通过，未触发 Worker 部署。Dec12 晚只读核对看板仍为 Dec10、预算 revision 7。
 
