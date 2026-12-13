@@ -7,7 +7,15 @@ R2, D1, release, or receipt evidence.
 
 ## Current stage
 
-### 2026-12-13: R2 归档来源接入（本地集成通过，未发布）
+### 2026-12-13：六日份额恢复（本地预演通过，未登记、未发布）
+
+#283 已合并 3fb81f53，CI 49091413925、部署 49091414198 成功。2026-11-04、05、06、09、10、11 顺序不变。六个原 dashboard 七视图摘要一致；复用 54 份沪深分区，逐日 44 份。两周可比数 1688/1689/1689/1689/1690/1691；一月由无值复算至 1664/1668/1669/1670/1670/1673，逐只及 14 组和对账通过。不是金额或长周期恢复。原 reconcile 窗口分别 11-05/06/09/10/11/12，不能按目标日改写。最新锚点 release:2026-12-10:96799c5fd6807037 仅代表预演时刻。
+
+登记输入原始计划约 69 KB，直接 base64 超过 workflow_dispatch 限额。兼容原 plan_base64；大计划使用 `gzip-v1:` 加 `base64.b64encode(gzip.compress(approved_bytes, mtime=0)).decode("ascii")`，只接受单成员，展开 ≤300000 字节，scope 和语义哈希仍基于原计划。六份本地模拟计划约 25600 字符，实际提交前合计全部 inputs ≤65535 字符。未变更 Worker、迁移或自动部署路径。
+
+先等 12-14 普通调度收尾或证实未执行且无在途；复核开关、回执及 UNKNOWN，预算 unknown_metrics 不是准入。待修复合并后重核 SHA、最新与历史选版、全任务成本和授权，逐日单计划，先 11-04，读回通过且最新不变再下一日。不得复用离线模拟的授权或估值。真实运行、页面、接管、稳定期均未验收。
+
+### 历史记录：2026-12-13: R2 归档来源接入（本地集成通过，未发布）
 
 基于 #282 的 codex/r2-rolling-source；先核该 PR、CI 及部署，不得以本地结果代替在线验收。一次仅一个早于最新的 dashboard 日期。离线用 scripts/rebuild_archived_dashboard.py --help 所列固定输入，另传 --active-release-id 及 --producer-build-sha（合并主干完整 SHA 字符串的 SHA256），生成 archive-recipe.json。将经核定的 resourcesUpperBound 加入该对象作为 budgetManifest.archiveRollingSource，按原流程登记审批；maxDates=1，requiredStages=[dashboard,publish]，不传 publishSource、rollingPreparation 或 archivePhase0Source。不使用 resume_existing_source，走受控 Collector 新包和委托 Publisher。未授权不执行。
 

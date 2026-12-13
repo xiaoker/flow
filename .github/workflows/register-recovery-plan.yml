@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       plan_base64:
-        description: "Exact approved recovery plan bytes encoded as one-line base64"
+        description: "Exact approved bytes: base64 or gzip-v1:<base64 of one gzip member>; all inputs together <=65535 characters"
         required: true
         type: string
       account_reconciliation_base64:
@@ -107,7 +107,24 @@ jobs:
           mkdir -p "$WORK_DIR"
           PLAN_FILE="$WORK_DIR/plan.json"
           PREVIOUS_STATE_FILE="$WORK_DIR/previous-state.json"
-          printf '%s' "$PLAN_BASE64" | base64 --decode > "$PLAN_FILE"
+          python3 - "$PLAN_FILE" <<'PY'
+          import base64, os, pathlib, sys, zlib
+          value = os.environ["PLAN_BASE64"]
+          if len(value) > 65535:
+              raise SystemExit("Oversize plan transport")
+          try:
+              raw = base64.b64decode(value.removeprefix("gzip-v1:"), validate=True)
+              if value.startswith("gzip-v1:"):
+                  decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                  raw = decoder.decompress(raw, 300001)
+                  if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+                      raise ValueError()
+              if not 0 < len(raw) <= 300000:
+                  raise ValueError()
+          except (ValueError, zlib.error):
+              raise SystemExit("Invalid recovery plan transport")
+          pathlib.Path(sys.argv[1]).write_bytes(raw)
+          PY
           printf '%s' "$PREVIOUS_STATE_BASE64" | base64 --decode > "$PREVIOUS_STATE_FILE"
           test -s "$PLAN_FILE"
           test "$(wc -c < "$PLAN_FILE")" -le 300000
