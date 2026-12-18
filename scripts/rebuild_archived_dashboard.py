@@ -255,6 +255,28 @@ def verify_delivery(plan, source, expected_hash, attempt, build, run):
     if datetime.now(timezone.utc) >= datetime.fromisoformat(scope.deadline):
         raise ValueError("archive_plan_expired")
     actual = json.loads(read_bounded(source/"recovery-evidence.json", MAX_READ_MODEL_BYTES))
+    binding = scope.budget_manifest.get("publishSource")
+    if binding is not None:
+        # Keep the collector identity immutable. Only the new publisher owns
+        # the current lease; never project that attempt back onto old evidence.
+        from dataclasses import replace
+        budget = dict(scope.budget_manifest)
+        del budget["publishSource"]
+        commit = binding.get("producerCommit", "")
+        previous = binding.get("expectedAttemptCount")
+        if (binding.get("evidenceContract") != "flow-archive-publish-resume-v1"
+                or binding.get("artifactName") != "market-data-recovery-source-" + run
+                or type(previous) is not int or previous < 1 or attempt != previous + 1
+                or binding.get("sourceRunId") != run
+                or not re.fullmatch(r"[a-f0-9]{40}", commit)
+                or binding.get("sourceFingerprint") != digest(encode(budget["archiveRollingSource"]))
+                or not re.fullmatch(r"[a-f0-9]{64}", binding.get("previousPlanSha256", ""))
+                or not binding.get("previousRecoveryId")
+                or binding["previousRecoveryId"] == scope.recovery_id):
+            raise ValueError("archive_resume_binding_invalid")
+        scope = replace(scope, budget_manifest=budget, recovery_id=binding["previousRecoveryId"],
+                        plan_hash=binding["previousPlanSha256"])
+        build, attempt = digest(commit.encode()), previous
     if actual != evidence_for(scope, build, attempt, run, source):
         raise ValueError("archive_delivery_mismatch")
     if any((source/name).exists() for name in ("stock-flow-catalog.json", "stock-flow-history.json",
