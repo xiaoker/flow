@@ -68,6 +68,8 @@ export type PipelineRecoveryRegistrationInput = {
    * control-plane generation cannot be done with an ad-hoc D1 UPDATE.
    */
   supersedesRecoveryId?: string;
+  /** Derived by the registration route from both immutable plans, never client input. */
+  archiveResume?: { previousPlanSha256: string; sourceRunId: string };
   /** Server-derived after comparing both hash-verified immutable plans. */
   archiveProjectionRebind?: {
     previousPlanSha256: string;
@@ -459,23 +461,26 @@ async function runAtomicRecoverySupersede(
   const batch = requireBatch(db);
   const rebind = newInput.archiveProjectionRebind;
   const transport = newInput.transportFailureReapproval;
+  const resume = newInput.archiveResume;
   const blocked = rebind ?? transport;
   const expectedError = rebind ? "live_recovery_archive_read_invalid" : transport ? "live_recovery_failed" : null;
   const pipelineMutation = db.prepare(
     `UPDATE pipeline_window
-        SET recovery_id = NULL, status = 'FAILED_RETRYABLE'
+        SET recovery_id = NULL, status = 'FAILED_RETRYABLE', lease_owner = NULL
       WHERE run_key = ? AND recovery_id = ? AND status = ?
         AND (? IS NULL OR last_error_code = ?)
         AND (? IS NULL OR github_run_id = ?)
-        AND lease_owner IS NULL
+        AND lease_owner IS ?
         AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
         AND attempt_count = ? AND updated_at = ?`,
   ).bind(
     runKey,
     oldRecoveryId,
-    blocked ? "BLOCKED_QUALITY" : "FAILED_RETRYABLE",
+    resume ? "RUNNING" : blocked ? "BLOCKED_QUALITY" : "FAILED_RETRYABLE",
     expectedError, expectedError,
-    transport?.failedGithubRunId ?? null, transport?.failedGithubRunId ?? null,
+    transport?.failedGithubRunId ?? resume?.sourceRunId ?? null,
+    transport?.failedGithubRunId ?? resume?.sourceRunId ?? null,
+    resume ? "github:" + resume.sourceRunId : null,
     nowIso,
     newInput.expectedAttemptCount,
     newInput.expectedUpdatedAt,
@@ -497,7 +502,11 @@ async function runAtomicRecoverySupersede(
   // A matched no-op preserves the old BLOCKED record byte-for-byte, while
   // retaining the same guarded transaction/rollback contract as PAUSED.
   // D1 charges the matched update; include it in rowsWritten, not zero cost.
-  const oldRecoveryMutation = blocked ? db.prepare(
+  const oldRecoveryMutation = resume ? db.prepare(
+    `UPDATE pipeline_window_recovery SET status = 'REVOKED', updated_at = ?
+      WHERE recovery_id = ? AND run_key = ? AND status = 'ACTIVE' AND expires_at <= ?
+        AND plan_sha256 = ? AND latest_receipt_key IS NULL AND latest_receipt_sha256 IS NULL`,
+  ).bind(nowIso, oldRecoveryId, runKey, nowIso, resume.previousPlanSha256) : blocked ? db.prepare(
     `UPDATE pipeline_window_recovery SET status = status
       WHERE recovery_id = ? AND run_key = ? AND status = 'BLOCKED'
         AND (? = 1 OR expires_at <= ?) AND plan_sha256 = ?`,
@@ -626,6 +635,10 @@ export async function registerPipelineWindowRecovery(
   now = new Date(),
 ): Promise<PipelineRecoveryRegistration> {
   validatePipelineRecoveryRegistrationInput(input);
+  if (!!input.archiveResume !== (input.reasonCode === "archive_publish_resume") ||
+      (input.archiveResume && (!input.supersedesRecoveryId || input.transportFailureReapproval || input.archiveProjectionRebind))) {
+    throw new PipelineWindowError("archive_resume_review_required", 409);
+  }
   const pipeline = await readPipelineWindow(db, input.runKey);
   if (!pipeline) throw new PipelineWindowError("pipeline_window_not_found", 404);
 
@@ -658,6 +671,15 @@ export async function registerPipelineWindowRecovery(
     }
     const rebind = input.archiveProjectionRebind;
     const transport = input.transportFailureReapproval;
+    const resume = input.archiveResume;
+    if (resume && (oldRecovery.plan_sha256 !== resume.previousPlanSha256 ||
+        oldRecovery.latest_receipt_key !== null || oldRecovery.latest_receipt_sha256 !== null ||
+        pipeline.github_run_id !== resume.sourceRunId || !pipeline.lease_expires_at ||
+        input.approvalReference === oldRecovery.approval_reference ||
+        Date.parse(input.authorizedAt) <= Date.parse(oldRecovery.updated_at) ||
+        Date.parse(input.authorizedAt) > now.getTime() || Date.parse(input.expiresAt) <= now.getTime())) {
+      throw new PipelineWindowError("archive_resume_state_conflict", 409);
+    }
     if (rebind && transport) throw new PipelineWindowError("recovery_review_conflict", 409);
     if (transport && (
       input.reasonCode !== "transport_failure_reapproved" || oldRecovery.status !== "BLOCKED" ||
@@ -685,15 +707,15 @@ export async function registerPipelineWindowRecovery(
     // A terminal, unleased, explicitly reviewed transport misclassification
     // cannot execute under its old BLOCKED generation. Waiting for expiry
     // adds no fence; the state/run/attempt CAS below is the safety boundary.
-    if ((!blocked && oldRecovery.status !== "PAUSED") || (!transport && Date.parse(oldRecovery.expires_at) > now.getTime())) {
+    if ((!blocked && oldRecovery.status !== (resume ? "ACTIVE" : "PAUSED")) || (!transport && Date.parse(oldRecovery.expires_at) > now.getTime())) {
       throw new PipelineWindowError("superseded_recovery_not_expired", 409);
     }
     if (
       pipeline.recovery_id !== oldRecovery.recovery_id ||
-      pipeline.status !== (blocked ? "BLOCKED_QUALITY" : "FAILED_RETRYABLE") ||
+      pipeline.status !== (resume ? "RUNNING" : blocked ? "BLOCKED_QUALITY" : "FAILED_RETRYABLE") ||
       (rebind && pipeline.last_error_code !== "live_recovery_archive_read_invalid") ||
       (transport && pipeline.last_error_code !== "live_recovery_failed") ||
-      pipeline.lease_owner !== null ||
+      pipeline.lease_owner !== (resume ? "github:" + resume.sourceRunId : null) ||
       !leaseExpired(pipeline, createdAt) ||
       pipeline.attempt_count !== input.expectedAttemptCount ||
       pipeline.updated_at !== input.expectedUpdatedAt

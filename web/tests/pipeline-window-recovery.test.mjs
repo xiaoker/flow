@@ -771,6 +771,39 @@ test("a new plan revision can be registered while an older authorization is stil
   }
 });
 
+test("expired active archive requires a reviewed exact collector before publisher takeover", async () => {
+  const db = await createDatabase();
+  try {
+    const { runKey, registration } = await registerCompleted(db);
+    const id = registration.recovery.recovery_id;
+    const owner = "github:12345";
+    const claim = await claimPipelineWindowRecovery(db, input(runKey, owner, { githubRunId: "12345" }),
+      new Date("2026-09-03T03:00:00Z"));
+    await markPipelineWindowRecovery(db, { recoveryId: id, runKey, leaseOwner: owner,
+      expectedAttemptCount: claim.attemptCount, status: "RUNNING", githubRunId: "12345" },
+      new Date("2026-09-03T03:01:00Z"));
+    const before = await getPipelineWindow(db, runKey);
+    const next = registrationInput(runKey, before, "archive-replacement", {
+      planKey: "archive-resume", planSha256: "c".repeat(64), scopeSha256: "d".repeat(64),
+      reasonCode: "archive_publish_resume", approvalReference: "new-review",
+      authorizedAt: "2026-09-03T04:00:00.000Z", expiresAt: "2026-09-06T00:00:00.000Z",
+      supersedesRecoveryId: id, archiveResume: { previousPlanSha256: registration.recovery.plan_sha256, sourceRunId: "12345" },
+    });
+    const now = new Date("2026-09-05T00:01:00Z");
+    await assert.rejects(registerPipelineWindowRecovery(db, next, new Date("2026-09-03T05:00:00Z")), /not_expired/);
+    await assert.rejects(registerPipelineWindowRecovery(db, { ...next, archiveResume: undefined }, now), /review_required/);
+    await assert.rejects(registerPipelineWindowRecovery(db, { ...next, expectedAttemptCount: 99 }, now), /state_conflict/);
+    await assert.rejects(registerPipelineWindowRecovery(db, { ...next,
+      archiveResume: { ...next.archiveResume, sourceRunId: "567" } }, now), /state_conflict/);
+    assert.equal((await registerPipelineWindowRecovery(db, next, now)).decision, "superseded");
+    assert.equal((await getPipelineWindowRecovery(db, id)).status, "REVOKED");
+    const takeover = await claimPipelineWindowRecovery(db, input(runKey, "github-publish:678:1",
+      { recoveryId: next.recoveryId }), now);
+    assert.equal(takeover.attemptCount, claim.attemptCount + 1);
+    assert.equal(takeover.decision, "acquired");
+  } finally { db.close(); }
+});
+
 test("an expired PAUSED generation is atomically superseded before a replacement can claim", async () => {
   const db = await createDatabase();
   try {
@@ -926,6 +959,58 @@ test("supersede CAS conflict and mid-transaction failure leave the old generatio
   } finally {
     db.close();
   }
+});
+
+test("HTTP archive resume binds old plan, recipe and expired collector before releasing the lease", async () => {
+  const worker = (await import(new URL("../dist/server/index.js", import.meta.url).href)).default;
+  const db = await createDatabase();
+  const env = { DB: db, RAW_BUCKET: new MemoryR2(), INGEST_API_KEY: "test-key", PIPELINE_RECOVERY_ENABLED: "1",
+    ASSETS: { fetch: async () => new Response("", { status: 404 }) } };
+  const hash = s => sha256Hex(new TextEncoder().encode(s));
+  const post = async (plan, row, extra = {}) => {
+    const base = { ...plan };
+    delete base.planHash;
+    const planSha256 = await hash(canonicalJson(base));
+    const planJson = JSON.stringify({ ...base, planHash: planSha256 });
+    const body = registrationInput(plan.runKey, row, plan.recoveryId, {
+      planJson, planKey: undefined, planSha256, scopeSha256: await hash(planJson), ...extra });
+    return worker.fetch(new Request("http://localhost/api/v1/admin/pipeline-window/recovery", {
+      method: "POST", headers: { Authorization: "Bearer test-key", "Content-Type": "application/json" },
+      body: JSON.stringify(body) }), env, { waitUntil() {}, passThroughOnException() {} });
+  };
+  try {
+    const { runKey, row } = await completedWindow(db);
+    const first = (await recoveryPlanFixture(runKey)).plan;
+    first.requiredStages = ["dashboard","publish"];
+    const recipe = { contract: "flow-r2-rolling-source-v1", producerBuildSha: await hash("a".repeat(40)) };
+    first.budgetManifest.archiveRollingSource = recipe;
+    assert.equal((await post(first, row)).status, 201);
+    const old = await getPipelineWindowRecovery(db, first.recoveryId);
+    const leaseOwner = "github:12345";
+    const claim = await claimPipelineWindowRecovery(db, input(runKey, leaseOwner, { githubRunId: "12345" }),
+      new Date("2026-09-03T03:00:00Z"));
+    await markPipelineWindowRecovery(db, { recoveryId: first.recoveryId, runKey, leaseOwner,
+      expectedAttemptCount: claim.attemptCount, status: "RUNNING" }, new Date("2026-09-03T03:01:00Z"));
+    const pending = await getPipelineWindow(db, runKey);
+    const next = (await recoveryPlanFixture(runKey,"archive-resume-http")).plan;
+    next.requiredStages = first.requiredStages;
+    const source = { evidenceContract: "flow-archive-publish-resume-v1", previousRecoveryId: first.recoveryId,
+      previousPlanSha256: old.plan_sha256, sourceRunId: "12345", producerCommit: "a".repeat(40),
+      artifactName: "market-data-recovery-source-12345", artifactSha256: "c".repeat(64),
+      artifactId: 123, artifactBytes: 100, expectedAttemptCount: claim.attemptCount,
+      sourceFingerprint: await hash(canonicalJson(recipe)) };
+    next.budgetManifest = { archiveRollingSource: recipe, publishSource: source,
+      accountAdmission: { contractVersion: "flow-recovery-account-admission-v1" } };
+    const review = { reasonCode: "archive_publish_resume", supersedesRecoveryId: first.recoveryId,
+      approvalReference: "second-approval", authorizedAt: new Date(Date.now()-1000).toISOString(),
+      expiresAt: new Date(Date.now()+60000).toISOString() };
+    assert.equal((await post(next,pending,{ ...review, archiveResume: {} })).status,422);
+    const changed = structuredClone(next);
+    changed.budgetManifest.archiveRollingSource.activeReleaseId = "not-approved";
+    assert.equal((await post(changed,pending,review)).status,409);
+    const ok = await post(next,pending,review);
+    assert.equal(ok.status,200,JSON.stringify(await ok.json()));
+  } finally { db.close(); }
 });
 
 test("HTTP registration derives archive proof and never trusts a client fingerprint", async () => {

@@ -1,4 +1,5 @@
 name: Market data publish
+run-name: Publish source ${{ inputs.source_run_id }}
 
 on:
   # Publishing is a separate, resumable dispatch.  It consumes the immutable
@@ -559,7 +560,9 @@ jobs:
             jq -e '.budgetManifest.archiveRollingSource.contract == "flow-r2-rolling-source-v1"' recovery-execution.json >/dev/null
           fi
           if [[ -n "$INPUT_RECOVERY_ID" ]] && jq -e '.budgetManifest | type == "object" and has("archiveRollingSource")' recovery-execution.json >/dev/null; then
-            test "$INPUT_RESUME_EXISTING_SOURCE" = false
+            jq -e --arg resume "$INPUT_RESUME_EXISTING_SOURCE" '
+              (.budgetManifest.publishSource.evidenceContract == "flow-archive-publish-resume-v1") == ($resume == "true")
+            ' recovery-execution.json >/dev/null
             test "$INPUT_RECOVERY_STAGE" = publish
             test "$INPUT_TARGET_DATE" = "$INPUT_RECOVERY_DATA_DATE"
             python - <<'PY'
@@ -911,6 +914,11 @@ jobs:
         run: |
           set -euo pipefail
           METRIC_ARGS=()
+          if [[ "$INPUT_RESUME_EXISTING_SOURCE" == true ]] && jq -e '
+            .budgetManifest.publishSource.evidenceContract == "flow-archive-publish-resume-v1"
+          ' recovery-execution.json >/dev/null; then
+            METRIC_ARGS+=(--retained-archive-run "$(jq -er '.budgetManifest.publishSource.sourceRunId' recovery-execution.json)")
+          fi
           for file in dashboard-publish-metrics.json dashboard-canary-metrics.json dashboard-activation-metrics.json penetration-publish-metrics.json penetration-canary-metrics.json penetration-activation-metrics.json; do
             if [[ -s "$file" ]]; then METRIC_ARGS+=(--metrics "$file"); fi
           done

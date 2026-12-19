@@ -7,7 +7,15 @@ R2, D1, release, or receipt evidence.
 
 ## Current stage
 
-### 2026-12-13：六日份额恢复（本地预演通过，未登记、未发布）
+### 2026-12-19：11-06 原工件仅续发（本地验证中，尚未上线）
+
+11-04、05 历史发布完成。11-06 原审批 archive-1106-20261218-9ca54fec，窗口 daily-market-data:2026-11-09:reconcile:v1。Collector 50337816623 成功，Publish 50338473165 读取计划 404，未激活。旧本地监控把日常 50338516625 误作重复采集，提前关闭恢复开关。两处已归零，最新 dashboard 仍为 release:2026-12-17:9a2b6be9b907042c（执行前重查）。旧 ACTIVE/RUNNING attempt 2，租约和审批分别到 12-18 16:42:15、18:00 UTC；到期不是已结算。
+
+只复用 market-data-recovery-source-50337816623（artifact 17245946324，过期 12-21 16:29:11 UTC），不派发 Collector。合并、部署后先查原计划、回执、旧租约、源文件及当前指针，任一不符即停。重新核对账户余量和累计成本，保留 UNKNOWN。新审批 reason_code=archive_publish_resume，supersedes_recovery_id 指向原审批，保持 archiveRollingSource 不变，另以 publishSource 绑定 flow-archive-publish-resume-v1、previousRecoveryId、previousPlanSha256、expectedAttemptCount、原 sourceRunId、producerCommit、artifactId/Name/Bytes/Sha256、sourceFingerprint。只允许原审批和租约均过期且无回执的同一来源。原工件按旧身份验证，新租约和回执按新身份验证。
+
+经授权只 dispatch market-data-publish.yml（resume_existing_source=true），监控 dispatch 返回的确切 run ID，不按同名工作流数量判失败；自动委托发布另按 Publish source <source_run_id> 定位。成功或失败恢复两开关为 0。核对日期读回、七工件、板块和最新指针，再处理 11-09/10/11。尚无本轮生产续发或接管验收。
+
+### 历史记录 2026-12-13：六日份额恢复（本地预演通过，未登记、未发布）
 
 #283 已合并 3fb81f53，CI 49091413925、部署 49091414198 成功。2026-11-04、05、06、09、10、11 顺序不变。六个原 dashboard 七视图摘要一致；复用 54 份沪深分区，逐日 44 份。两周可比数 1688/1689/1689/1689/1690/1691；一月由无值复算至 1664/1668/1669/1670/1670/1673，逐只及 14 组和对账通过。不是金额或长周期恢复。原 reconcile 窗口分别 11-05/06/09/10/11/12，不能按目标日改写。最新锚点 release:2026-12-10:96799c5fd6807037 仅代表预演时刻。
 

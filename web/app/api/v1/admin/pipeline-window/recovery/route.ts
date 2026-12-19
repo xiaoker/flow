@@ -9,6 +9,8 @@ import {
 import { getPipelineWindow } from "@/app/lib/pipeline-window";
 import {
   recoveryPlanObjectKey,
+  canonicalJson,
+  sha256Hex,
   storeImmutableRecoveryPlan,
   readRecoveryPlanObject,
   validateRecoveryPlanBytes,
@@ -158,7 +160,7 @@ export async function POST(request: Request): Promise<Response> {
       throw new PipelineWindowError("invalid_plan_key", 422);
     }
     // Proof is never accepted from the request; derive it from immutable plans.
-    if (body.archiveProjectionRebind !== undefined || body.transportFailureReapproval !== undefined) {
+    if (body.archiveResume !== undefined || body.archiveProjectionRebind !== undefined || body.transportFailureReapproval !== undefined) {
       throw new PipelineWindowError("archive_rebind_client_proof_forbidden", 422);
     }
     const registration: PipelineRecoveryRegistrationInput = {
@@ -181,6 +183,48 @@ export async function POST(request: Request): Promise<Response> {
     validatePipelineRecoveryRegistrationInput(registration);
     if (!(await getPipelineWindow(runtime.DB, runKey))) {
       throw new PipelineWindowError("pipeline_window_not_found", 404);
+    }
+    if (registration.reasonCode === "archive_publish_resume") {
+      const previous = registration.supersedesRecoveryId &&
+        await getPipelineWindowRecovery(runtime.DB, registration.supersedesRecoveryId);
+      if (!previous || previous.run_key !== runKey || previous.status !== "ACTIVE") {
+        throw new PipelineWindowError("archive_resume_previous_invalid", 409);
+      }
+      const old = await readRecoveryPlanObject(runtime.RAW_BUCKET, previous.plan_key, {
+        recoveryId: previous.recovery_id, runKey, planSha256: previous.plan_sha256,
+        scopeSha256: previous.scope_sha256,
+      });
+      const next = await validateRecoveryPlanBytes(new TextEncoder().encode(planJson), {
+        recoveryId, runKey, planSha256, scopeSha256,
+      }, 422);
+      const before = old.budgetManifest, after = next.budgetManifest;
+      const source = isRecord(after) && after.publishSource;
+      const recipe = isRecord(before) && before.archiveRollingSource;
+      const hash = (s: string) => sha256Hex(new TextEncoder().encode(s));
+      if (!isRecord(source) || !isRecord(recipe) || !isRecord(after) ||
+          recipe.contract !== "flow-r2-rolling-source-v1" ||
+          canonicalJson(recipe) !== canonicalJson(after.archiveRollingSource) ||
+          canonicalJson(old.dataDates) !== canonicalJson(next.dataDates) ||
+          canonicalJson(old.requiredStages) !== canonicalJson(next.requiredStages) ||
+          canonicalJson(next.requiredStages) !== '["dashboard","publish"]' ||
+          !Array.isArray(next.dataDates) || next.dataDates.length !== 1 ||
+          !isRecord(after.accountAdmission) || after.accountAdmission.contractVersion !== "flow-recovery-account-admission-v1" ||
+          after.rollingPreparation || after.archivePhase0Source ||
+          typeof source.artifactBytes !== "number" || !Number.isSafeInteger(source.artifactBytes) ||
+          source.artifactBytes < 1 || source.artifactBytes > 32 * 1024 * 1024 ||
+          typeof source.artifactId !== "number" || !Number.isSafeInteger(source.artifactId) || source.artifactId < 1 ||
+          source.evidenceContract !== "flow-archive-publish-resume-v1" ||
+          source.previousRecoveryId !== previous.recovery_id || source.previousPlanSha256 !== previous.plan_sha256 ||
+          source.expectedAttemptCount !== registration.expectedAttemptCount ||
+          typeof source.sourceRunId !== "string" || !/^[1-9][0-9]+$/.test(source.sourceRunId) ||
+          source.artifactName !== "market-data-recovery-source-" + source.sourceRunId ||
+          typeof source.artifactSha256 !== "string" || !/^[a-f0-9]{64}$/.test(source.artifactSha256) ||
+          typeof source.producerCommit !== "string" || !/^[a-f0-9]{40}$/.test(source.producerCommit) ||
+          recipe.producerBuildSha !== await hash(source.producerCommit) ||
+          source.sourceFingerprint !== await hash(canonicalJson(recipe))) {
+        throw new PipelineWindowError("archive_resume_binding_invalid", 409);
+      }
+      registration.archiveResume = { previousPlanSha256: previous.plan_sha256, sourceRunId: source.sourceRunId };
     }
     if (registration.reasonCode === "archive_projection_rebound") {
       if (!registration.supersedesRecoveryId) throw new PipelineWindowError("archive_rebind_previous_required", 422);

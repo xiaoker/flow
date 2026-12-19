@@ -94,7 +94,7 @@ def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch):
     replay(snapshot, cal, refs, history, lambda r: objects[r["objectKey"]], local)
     wire = (local/"rolling-checkpoint.gz").read_bytes()
     checkpoint, _, _ = unpack_rolling_checkpoint(wire, digest(wire))
-    build = "b"*64
+    build = digest(("b"*40).encode())
     recipe = dict(contract=CONTRACT, manifest=old, activeReleaseId=latest["releaseId"],
         resourcesUpperBound=dict(d1RowsRead=2000,d1RowsWritten=0,workerRequests=49,
                                  actionsMinutes=25,r2ClassB=47,r2ClassA=0,r2Bytes=0),
@@ -133,6 +133,34 @@ def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch):
         verify_delivery(plan,bundle,plan["planHash"],1,build,"123")
         with pytest.raises(ValueError, match="delivery_mismatch"):
             verify_delivery(plan,bundle,plan["planHash"],2,build,"123")
+        source = dict(evidenceContract="flow-archive-publish-resume-v1",
+            producerCommit="b"*40, previousRecoveryId=plan["recoveryId"], artifactName="market-data-recovery-source-123",
+            previousPlanSha256=plan["planHash"], sourceRunId="123",
+            sourceFingerprint=digest(encode(recipe)), expectedAttemptCount=1)
+        resumed = build_recovery_plan(campaign_id="test", recovery_id="fixture-resume",run_key=key,
+            data_dates=[day],required_stages=["dashboard","publish"],artifact_root=".recovery/resume",
+            state_dir=".recovery/resume/state",max_dates=1,max_requests=49,deadline=plan["deadline"],
+            budget_manifest={"archiveRollingSource":recipe,"publishSource":source})
+        verify_delivery(resumed,bundle,resumed["planHash"],2,"c"*64,"123")
+        import sys
+        from scripts import measure_recovery_resources
+        with monkeypatch.context() as patch:
+            metrics = tmp_path/"resume-metrics.json"
+            patch.setattr(sys, "argv", ["measure", "--start-epoch",seed("start",1),
+                "--source-evidence",str(bundle/"recovery-evidence.json"),"--retained-archive-run","123",
+                "--control-response",seed("control",dict(rowsRead=2,rowsWritten=1)),
+                "--metrics",seed("stage",dict(workerRequests=6,r2Bytes=15,r2ClassA=1,r2ClassB=3)),
+                "--output",str(metrics)])
+            measure_recovery_resources.main()
+            usage = json.loads(metrics.read_bytes())
+            assert usage["workerRequests"] == 6 and usage["r2ClassB"] == 3
+            assert usage["measurementBasis"]["priorCollector"]["workerRequests"] == 49
+            sys.argv[sys.argv.index("123")] = "456"
+            with pytest.raises(ValueError, match="invalid_retained_archive_measurement"):
+                measure_recovery_resources.main()
+        for attempt, run in ((1,"123"), (2,"456")):
+            with pytest.raises(ValueError, match="archive_resume_binding_invalid"):
+                verify_delivery(resumed,bundle,resumed["planHash"],attempt,"c"*64,run)
         stats = requests.get(origin+"/fixture/stats",headers=AUTH,timeout=5).json()
         assert stats["r2Put"] == 0 and stats["r2Get"] == 47
         assert (bundle/"rolling-checkpoint.gz").read_bytes() == wire
