@@ -153,15 +153,17 @@ export async function POST(request: Request) {
       // SUPERSEDED is the existing formally-readable historical state. This
       // explicit operation never writes active_release or activates v4.
       // Fence the one-row transition against the current pointer and newer
-      // published revisions of this date. A concurrent change fails closed.
+      // published revisions of this date. ABSENT_DASHBOARD_V1 cannot be a release ID:
+      // it matches only when the same atomic UPDATE sees no published dashboard.
       const observedAt = parsed.observedAt ?? "";
       await runtime.DB.prepare(`UPDATE release_manifest SET status='SUPERSEDED'
         WHERE release_id=? AND as_of=? AND manifest_sha256=? AND status='STAGED'
           AND EXISTS (SELECT 1 FROM active_release WHERE slot=? AND release_id=? AND as_of>?)
-          AND (? IS NULL OR ? = (SELECT release_id FROM release_manifest
+          AND (? IS NULL OR ? = COALESCE((SELECT release_id FROM release_manifest
             WHERE as_of=? AND status IN ('ACTIVE','SUPERSEDED')
               AND COALESCE(json_extract(manifest_json,'$.slot'),'dashboard')='dashboard'
-            ORDER BY COALESCE(observed_at,json_extract(manifest_json,'$.observedAt'),'') DESC,created_at DESC LIMIT 1))
+            ORDER BY COALESCE(observed_at,json_extract(manifest_json,'$.observedAt'),'') DESC,created_at DESC LIMIT 1),
+            'ABSENT_DASHBOARD_V1'))
           AND NOT EXISTS (SELECT 1 FROM release_manifest h
             WHERE h.as_of=? AND h.status IN ('ACTIVE','SUPERSEDED') AND h.release_id<>?
               AND (json_extract(h.manifest_json,'$.slot')=? OR (?='dashboard' AND json_extract(h.manifest_json,'$.slot') IS NULL))

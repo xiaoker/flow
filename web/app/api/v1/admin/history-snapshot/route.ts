@@ -49,6 +49,12 @@ export async function GET(request: Request): Promise<Response> {
       return response("snapshot_not_found", 404);
     }
 
+    // First publication records this exact immutable key in the recovery receipt.
+    const expected = new URL(request.url).searchParams.get("expectedSnapshotSha256");
+    if (expected !== null && (!/^[a-f0-9]{64}$/.test(expected) || expected !== row.snapshot_sha256 ||
+        row.r2_object_key !== `market-data/history/${asOf}/${expected}.json`)) {
+      return response("snapshot_identity_conflict", 409);
+    }
     const object = await runtime.RAW_BUCKET.get(row.r2_object_key);
     if (!object?.body) return response("snapshot_not_found", 404);
     if (typeof object.size === "number" && object.size > MAX_OBJECT_BYTES) {
@@ -61,6 +67,7 @@ export async function GET(request: Request): Promise<Response> {
         "Content-Type": "application/json; charset=utf-8",
         "X-Flow-History-Snapshot-Sha256": row.snapshot_sha256,
         "X-Flow-Trade-Date": asOf,
+        ...(expected === null ? {} : { "X-Flow-Snapshot-Pin": expected }),
       },
     });
   } catch (error) {
