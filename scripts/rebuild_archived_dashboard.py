@@ -75,6 +75,40 @@ def restore(day, release_id, manifest, snapshot_hash, raw, bootstrap, radar, his
     return base
 
 
+def restore_history(day, release_id, manifest, snapshot_hash, raw, bootstrap, radar, history):
+    """Keep the exact history verified against all original views for downstream replay."""
+    args = day, release_id, manifest, snapshot_hash, raw, bootstrap, radar
+    try:
+        return restore(*args, history), history
+    except ValueError as exc:
+        if str(exc) != "archive_projection_mismatch":
+            raise
+
+    # A later backfill can add older trading dates. Never guess a subset or undo revisions.
+    rows = history["rows"]
+    count = manifest["marketHistory"]["archiveDates"]
+    if history["asOf"] != day or not 0 < count < len(rows):
+        raise ValueError("archive_projection_mismatch")
+
+    def instant(value):
+        if not isinstance(value, str):
+            raise ValueError("archive_history_timestamp_invalid")
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None:
+            raise ValueError("archive_history_timestamp_invalid")
+        return stamp
+
+    cutoff = instant(manifest["observedAt"])
+    dates = [row["trade_date"] for row in rows]
+    if dates != sorted(set(dates)) or dates[-1] > day:
+        raise ValueError("archive_history_date_invalid")
+    original = [row for row in rows if instant(row.get("observed_at")) <= cutoff]
+    if len(original) != count:
+        raise ValueError("archive_projection_mismatch")
+    pinned = {**history, "rows": original}
+    return restore(*args, pinned), pinned
+
+
 def preserve(before, after):
     for table, key in (("instruments", lambda r: (r["market"], r["code"])),
                        ("groupPeriods", lambda r: (r["groupType"], r["name"]))):
@@ -224,7 +258,7 @@ def collect_archive(scope, build, attempt, root, origin, exchange, auth, read):
     history = json.loads(get("/api/v2/market-history", {"asOf":day}, MAX_READ_MODEL_BYTES, {}))
     if history["asOf"] != day or any(r["trade_date"] > day for r in history["rows"]):
         raise ValueError("archive_history_date_invalid")
-    base = restore(day, m["releaseId"], m, recipe["snapshotSha256"], raw, *views, history)
+    base, history = restore_history(day, m["releaseId"], m, recipe["snapshotSha256"], raw, *views, history)
     if digest(encode(base)) != recipe["sourceSha256"]:
         raise ValueError("archive_source_changed")
     root.mkdir(parents=True, exist_ok=True)
@@ -301,7 +335,7 @@ def main():
         raise ValueError("archive_manifest_mismatch")
     rows = json.loads(read_bounded(args.market_history, MAX_DAILY_CACHE_BYTES))["rows"]
     history = {"asOf": args.day, "rows": [r for r in rows if r["trade_date"] <= args.day]}
-    base = restore(args.day, args.release_id, manifest, args.snapshot_sha256,
+    base, history = restore_history(args.day, args.release_id, manifest, args.snapshot_sha256,
                    read_bounded(args.snapshot, MAX_DAILY_CACHE_BYTES),
                    read_bounded(args.bootstrap, MAX_READ_MODEL_BYTES),
                    read_bounded(args.radar, MAX_READ_MODEL_BYTES), history)

@@ -3,18 +3,19 @@ from copy import deepcopy
 import pytest
 
 from scripts.rebuild_archived_dashboard import (
-    build_market_read_models, digest, encode, preserve, restore,
+    build_market_read_models, digest, encode, preserve, restore, restore_history,
 )
 from test_read_models import _snapshot, _market_history
 
 
-def archive():
+def archive(history=None):
     s = _snapshot()
     s.update(publication={"status": "confirmed"}, etfStockFlow={"basis": {
         "shareDate": s["asOf"], "pcfDate": "2026-08-07"}})
     for i in s["etfTerminal"]["instruments"]:
         i.update(nav=1, navDate=s["asOf"], shares=100)
-    history = _market_history()["rows"]
+    if history is None:
+        history = _market_history()["rows"]
     p, m = build_market_read_models(s, market_history=history, require_materialized=True)
     raw = encode(s)
     return [s["asOf"], m["releaseId"], m, digest(raw), raw, encode(p["bootstrap"]),
@@ -34,6 +35,27 @@ def test_expired_artifact_restores_from_exact_published_inputs():
     args[-1][0]["margin_balance"] += 1
     with pytest.raises(ValueError, match="projection"):
         restore(*args)
+
+
+def test_recover_only_exact_original_history_after_late_backfill():
+    rows = _market_history(count=40)["rows"]
+    rows[0]["observed_at"] = "2026-08-06T09:00:00+08:00"
+    rows[2]["observed_at"] = "2026-08-06T09:00:01+08:00"
+    rows[5]["observed_at"] = "2026-08-07T01:00:00Z"
+    history = {"asOf": "2026-08-06", "rows": rows}
+    exact = archive(history)
+    assert restore_history(*exact)[1] is history
+    original = {**history, "rows": [r for i,r in enumerate(rows) if i not in (2,5)]}
+    args = archive(original)
+    base, pinned = restore_history(*args[:-1], history)
+    assert pinned == original and len(history["rows"]) == 40
+    assert base == restore(*args)
+    for change in ({"margin_balance": 1}, {"observed_at": None},
+                   {"observed_at": "2026-08-05T10:00:00"}, {"observed_at": "2026-08-07T01:00:00Z"}):
+        bad = deepcopy(history)
+        bad["rows"][1].update(change)
+        with pytest.raises(ValueError):
+            restore_history(*args[:-1], bad)
 
 
 def test_only_missing_cells_may_change():
