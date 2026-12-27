@@ -74,7 +74,28 @@ def test_only_missing_cells_may_change():
         preserve(old, new)
 
 
-def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch):
+def test_first_snapshot_requires_original_identity_and_quality():
+    from scripts.rebuild_archived_dashboard import verify_first_snapshot
+    import json
+    day, _, _, _, raw, _, _, rows = archive()
+    base = json.loads(raw)
+    history = {"asOf": day, "rows": rows[:10]}
+    recipe = dict(sourceSha256=digest(raw), historySha256=digest(encode(history)))
+    verify_first_snapshot(recipe, day, base, history)
+    for change in ({"quality": {"fail": 1}}, {"asOf": "2026-08-05"}, {"gate": "blocked"},
+                   {"publication": {"status": "pending"}},
+                   {"publication": {"status": "confirmed", "targetAsOf": "2026-08-05"}}):
+        altered = {**base, **change}
+        with pytest.raises(ValueError, match="archive_snapshot_invalid"):
+            verify_first_snapshot(dict(recipe, sourceSha256=digest(encode(altered))), day, altered, history)
+    with pytest.raises(ValueError, match="archive_market_history_changed"):
+        verify_first_snapshot(recipe, day, base, dict(history, rows=rows[:9]))
+    with pytest.raises(ValueError, match="archive_snapshot_invalid"):
+        verify_first_snapshot(dict(recipe, sourceSha256="0"*64), day, base, history)
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch, first):
     import base64
     import json
     import os
@@ -112,6 +133,10 @@ def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch):
             data = f"trade_date,market,instrument_code,instrument_name,shares\n{date},{source.upper()},{code},{name},{i*100000000}\n".encode()
             objects[key] = data
             refs.append(dict(sourceId=source, tradeDate=date, objectKey=key, sha256=digest(data)))
+    if first:
+        snapshot = base
+        for name in ("bootstrap", "radar"):
+            del objects[old["artifacts"][name]["key"]]
     local = tmp_path/"local"
     replay(snapshot, cal, refs, history, lambda r: objects[r["objectKey"]], local)
     wire = (local/"rolling-checkpoint.gz").read_bytes()
@@ -122,6 +147,9 @@ def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch):
                                  actionsMinutes=25,r2ClassB=47,r2ClassA=0,r2Bytes=0),
         snapshotSha256=digest(raw), sourceSha256=digest(encode(snapshot)), producerBuildSha=build,
         cacheSha256=checkpoint["cacheSha256"], calendar=cal, refs=refs)
+    if first:
+        recipe.pop("manifest")
+        recipe.update(historyMode="first-snapshot-v1", historySha256=digest(encode(history)))
     key = f"daily-market-data:{day}:reconcile:v1"
     plan = build_recovery_plan(campaign_id="test",recovery_id="fixture-r2",run_key=key,
         data_dates=[day],required_stages=["dashboard","publish"],artifact_root=".recovery/archive",
@@ -137,6 +165,8 @@ def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch):
         FLOW_FULL_FIXTURE_EXTRA_RELEASE=seed("old",dict(manifest=old,status="SUPERSEDED")),
         FLOW_FULL_FIXTURE_HISTORY_INPUTS=seed("inputs",[dict(key=k,sha256=digest(v),
             base64=base64.b64encode(v).decode()) for k,v in objects.items()]))
+    if first:
+        env.pop("FLOW_FULL_FIXTURE_EXTRA_RELEASE")
     for name, value in dict(FLOW_INGEST_API_KEY="fixture-only", FLOW_CF_ACCESS_CLIENT_ID="fixture-id",
                             FLOW_CF_ACCESS_CLIENT_SECRET="fixture-secret",GITHUB_RUN_ID="123").items():
         monkeypatch.setenv(name,value)
@@ -148,9 +178,13 @@ def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch):
         port = proc.stdout.readline().strip()
         assert port.isdigit(), proc.stderr.read()
         origin = "http://127.0.0.1:"+port
+        if first:
+            conflict = requests.get(origin+"/api/v1/admin/history-snapshot", headers=AUTH,
+                params={"date": day, "expectedSnapshotSha256": "0"*64}, timeout=5)
+            assert conflict.status_code == 409
         result = run_live_recovery(plan=plan,expected_plan_hash=plan["planHash"],attempt=1,
             producer_build_sha=build,workspace_root=tmp_path,base_url=origin,allow_loopback_fixture=True)
-        assert result["requestCount"] == 49
+        assert result["requestCount"] == (47 if first else 49)
         bundle = tmp_path/".recovery/archive/source-bundle"
         verify_delivery(plan,bundle,plan["planHash"],1,build,"123")
         with pytest.raises(ValueError, match="delivery_mismatch"):
@@ -176,7 +210,8 @@ def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch):
             measure_recovery_resources.main()
             usage = json.loads(metrics.read_bytes())
             assert usage["workerRequests"] == 6 and usage["r2ClassB"] == 3
-            assert usage["measurementBasis"]["priorCollector"]["workerRequests"] == 49
+            assert usage["measurementBasis"]["priorCollector"]["workerRequests"] == (47 if first else 49)
+            assert usage["measurementBasis"]["priorCollector"]["r2ClassB"] == (45 if first else 47)
             sys.argv[sys.argv.index("123")] = "456"
             with pytest.raises(ValueError, match="invalid_retained_archive_measurement"):
                 measure_recovery_resources.main()
@@ -184,7 +219,7 @@ def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch):
             with pytest.raises(ValueError, match="archive_resume_binding_invalid"):
                 verify_delivery(resumed,bundle,resumed["planHash"],attempt,"c"*64,run)
         stats = requests.get(origin+"/fixture/stats",headers=AUTH,timeout=5).json()
-        assert stats["r2Put"] == 0 and stats["r2Get"] == 47
+        assert stats["r2Put"] == 0 and stats["r2Get"] == (45 if first else 47)
         assert (bundle/"rolling-checkpoint.gz").read_bytes() == wire
         payloads, manifest = build_market_read_models(snapshot,market_history=history,
             require_materialized=True,producer_build_sha=build,previous_manifest=latest,
@@ -202,7 +237,13 @@ def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch):
             publish("wrong",latest["releaseId"])
         with pytest.raises(RuntimeError,match="409"):
             publish(old["releaseId"],"wrong")
-        activation = publish(old["releaseId"],latest["releaseId"])
+        absent = "ABSENT_DASHBOARD_V1"
+        if not first:
+            with pytest.raises(RuntimeError, match="409"):
+                publish(absent, latest["releaseId"])
+        fence = absent if first else old["releaseId"]
+        activation = publish(fence,latest["releaseId"])
+        assert publish(fence,latest["releaseId"])["status"] == "published_historical"
         assert activation["status"] == "published_historical"
         proof = verify_published_date(origin,manifest=manifest,active_release_id=latest["releaseId"])
         assert proof["status"] == "PASS"
@@ -229,7 +270,7 @@ def test_pinned_r2_to_fenced_history(tmp_path, monkeypatch):
         receipts()
         for stage in ("dashboard","publish"):
             receipt = json.loads((out/(stage+".json")).read_bytes())
-            assert len(receipt["inputObjects"]) == 46
+            assert len(receipt["inputObjects"]) == (45 if first else 46)
             assert receipt["historical"]["activeBefore"] == receipt["historical"]["activeAfter"] == latest["releaseId"]
     finally:
         proc.terminate()

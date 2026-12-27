@@ -829,7 +829,10 @@ jobs:
           if [[ -n "$INPUT_RECOVERY_ID" ]]; then
             HISTORY_ARGS=(--publish-history --read-model-manifest read-models-dashboard/manifest.json --readback-output dashboard-published-date.json)
             if jq -e '.budgetManifest | type == "object" and has("archiveRollingSource")' recovery-execution.json >/dev/null; then
-              HISTORY_ARGS+=(--history-base "$(jq -er '.budgetManifest.archiveRollingSource.manifest.releaseId' recovery-execution.json)"
+              HISTORY_BASE="$(jq -er '.budgetManifest.archiveRollingSource |
+                if .historyMode == "first-snapshot-v1" and (has("manifest") | not)
+                then "ABSENT_DASHBOARD_V1" else .manifest.releaseId end' recovery-execution.json)"
+              HISTORY_ARGS+=(--history-base "$HISTORY_BASE"
                 --history-active "$(jq -er '.budgetManifest.archiveRollingSource.activeReleaseId' recovery-execution.json)")
             fi
           fi

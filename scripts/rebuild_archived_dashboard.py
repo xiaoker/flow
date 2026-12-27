@@ -151,6 +151,10 @@ FILES = ("dashboard-snapshot.json", "market-history.json", "rolling-checkpoint.g
          "stock-flow-history-status.json")
 
 
+def first_snapshot(recipe):
+    return recipe.get("historyMode") == "first-snapshot-v1"
+
+
 def recipe_for(scope, build):
     budget = scope.budget_manifest
     recipe = budget["archiveRollingSource"]
@@ -161,7 +165,13 @@ def recipe_for(scope, build):
             or recipe.get("producerBuildSha") != build):
         raise ValueError("archive_scope_invalid")
     day = scope.data_dates[0]
-    m = recipe["manifest"]
+    if first_snapshot(recipe):
+        if ("manifest" in recipe or not re.fullmatch(r"[a-f0-9]{64}", recipe.get("historySha256", ""))
+                or not recipe.get("activeReleaseId")):
+            raise ValueError("archive_first_pin_invalid")
+    elif "historyMode" in recipe or not isinstance(recipe.get("manifest"), dict):
+        raise ValueError("archive_scope_invalid")
+    m = recipe.get("manifest")
     bounds = recipe.get("resourcesUpperBound")
     if (not isinstance(bounds, dict) or set(bounds) != {"d1RowsRead", "d1RowsWritten",
             "workerRequests", "actionsMinutes", "r2Bytes", "r2ClassA", "r2ClassB"}
@@ -170,9 +180,10 @@ def recipe_for(scope, build):
             or bounds["r2ClassB"] < REQUESTS - 2 or bounds["actionsMinutes"] < 25
             or bounds["d1RowsRead"] < 750 + 4):
         raise ValueError("archive_resource_bounds_invalid")
-    if (m["asOf"] != day or m["slot"] != "dashboard" or m["schemaVersion"] != 3
-            or m["manifestSha256"] != digest(encode({k:v for k,v in m.items() if k != "manifestSha256"}))
-            or not re.fullmatch(r"[a-f0-9]{64}", recipe["snapshotSha256"])
+    if m is not None and (m["asOf"] != day or m["slot"] != "dashboard" or m["schemaVersion"] != 3
+            or m["manifestSha256"] != digest(encode({k:v for k,v in m.items() if k != "manifestSha256"}))):
+        raise ValueError("archive_pin_invalid")
+    if (not re.fullmatch(r"[a-f0-9]{64}", recipe["snapshotSha256"])
             or not re.fullmatch(r"[a-f0-9]{64}", recipe["sourceSha256"])
             or len(encode(recipe["calendar"])) > 65536
             or not re.fullmatch(r"[a-f0-9]{64}", recipe["cacheSha256"])):
@@ -181,6 +192,21 @@ def recipe_for(scope, build):
     if missing or refs != recipe["refs"] or len(refs) != MAX_INITIAL_ROLLING_ARCHIVE_READS:
         raise ValueError("archive_window_invalid")
     return recipe
+
+
+def verify_first_snapshot(recipe, day, base, history):
+    quality = base.get("quality", {})
+    if (base.get("asOf") != day or base.get("publication", {}).get("status") != "confirmed"
+            or base["publication"].get("targetAsOf", day) != day
+            or base.get("gate") not in ("pass", "conditional_pass")
+            or type(quality.get("fail")) is not int or quality["fail"] != 0
+            or not base.get("observedAt") or digest(encode(base)) != recipe["sourceSha256"]):
+        raise ValueError("archive_snapshot_invalid")
+    identities(base["etfTerminal"])
+    dates = [r["trade_date"] for r in history["rows"]]
+    if (history["asOf"] != day or dates != sorted(set(dates)) or any(d > day for d in dates)
+            or digest(encode(history)) != recipe["historySha256"]):
+        raise ValueError("archive_market_history_changed")
 
 
 def evidence_for(scope, build, attempt, run, root):
@@ -207,22 +233,29 @@ def evidence_for(scope, build, attempt, run, root):
                 "schemaVersion": 1, "status": "NOT_REQUIRED", "asOf": day}):
         raise ValueError("archive_bundle_binding_invalid")
     _, original = build_market_read_models(base, market_history=history, require_materialized=True)
-    m = recipe["manifest"]
-    if (original["marketHistory"] != m["marketHistory"] or original["sourceDates"] != m["sourceDates"]
+    m = recipe.get("manifest")
+    if first_snapshot(recipe):
+        verify_first_snapshot(recipe, day, base, history)
+    elif (original["marketHistory"] != m["marketHistory"] or original["sourceDates"] != m["sourceDates"]
             or any(original["artifacts"][name]["sha256"] != m["artifacts"][name]["sha256"]
                    for name in MARKET_READ_MODEL_NAMES)):
         raise ValueError("archive_market_history_changed")
     fingerprint = digest(encode(recipe))
     objects = [{"key": r["objectKey"], "sha256": r["sha256"], "sourceDates": [r["tradeDate"]],
                 "sourceFingerprint": fingerprint} for r in recipe["refs"]]
-    for name in ("bootstrap", "radar"):
+    provenance = {"contractVersion": CONTRACT, "snapshotSha256": recipe["snapshotSha256"]}
+    if first_snapshot(recipe):
+        provenance.update(historyMode=recipe["historyMode"], historySha256=recipe["historySha256"])
+        objects.append(dict(key=f"market-data/history/{day}/{recipe['snapshotSha256']}.json",
+                            sha256=recipe["snapshotSha256"], sourceDates=[day], sourceFingerprint=fingerprint))
+    for name in (() if first_snapshot(recipe) else ("bootstrap", "radar")):
         ref = m["artifacts"][name]
         objects.append(dict(key=ref["key"], sha256=ref["sha256"], sourceDates=[day],
                             sourceFingerprint=fingerprint))
     return dict(schemaVersion=1, status="READY", recoveryId=scope.recovery_id, planHash=scope.plan_hash,
         runKey=scope.run_key, targetDate=day, attemptCount=attempt, producerBuildSha=build,
-        collectorRunId=run, sourceFingerprint=fingerprint, requestCount=REQUESTS,
-        provenance={"contractVersion": CONTRACT, "snapshotSha256": recipe["snapshotSha256"]},
+        collectorRunId=run, sourceFingerprint=fingerprint, requestCount=REQUESTS-2 if first_snapshot(recipe) else REQUESTS,
+        provenance=provenance,
         retainedInputObjects=objects, files={k:dict(sha256=digest(v), bytes=len(v)) for k,v in data.items()})
 
 
@@ -250,15 +283,24 @@ def collect_archive(scope, build, attempt, root, origin, exchange, auth, read):
         {"x-flow-release-id":recipe["activeReleaseId"]}))
     if active["asOf"] <= day or active["releaseId"] != recipe["activeReleaseId"]:
         raise ValueError("archive_not_historical")
-    raw = get("/api/v1/admin/history-snapshot", {"date":day}, 12_000_000,
-        {"x-flow-history-snapshot-sha256":recipe["snapshotSha256"], "x-flow-trade-date":day})
-    m = recipe["manifest"]
+    params = {"date": day}
+    headers = {"x-flow-history-snapshot-sha256": recipe["snapshotSha256"], "x-flow-trade-date": day}
+    if first_snapshot(recipe):
+        params["expectedSnapshotSha256"] = headers["x-flow-snapshot-pin"] = recipe["snapshotSha256"]
+    raw = get("/api/v1/admin/history-snapshot", params, 12_000_000, headers)
+    m = recipe.get("manifest")
     views = [get("/api/v2/views/"+name, {"date":day,"slot":"dashboard"}, MAX_READ_MODEL_BYTES,
-        {"x-flow-release-id":m["releaseId"],"x-flow-as-of":day}) for name in ("bootstrap","radar")]
+        {"x-flow-release-id":m["releaseId"],"x-flow-as-of":day}) for name in ("bootstrap","radar")] if m else []
     history = json.loads(get("/api/v2/market-history", {"asOf":day}, MAX_READ_MODEL_BYTES, {}))
     if history["asOf"] != day or any(r["trade_date"] > day for r in history["rows"]):
         raise ValueError("archive_history_date_invalid")
-    base, history = restore_history(day, m["releaseId"], m, recipe["snapshotSha256"], raw, *views, history)
+    if first_snapshot(recipe):
+        if digest(raw) != recipe["snapshotSha256"]:
+            raise ValueError("archive_identity_mismatch")
+        base = json.loads(raw)
+        verify_first_snapshot(recipe, day, base, history)
+    else:
+        base, history = restore_history(day, m["releaseId"], m, recipe["snapshotSha256"], raw, *views, history)
     if digest(encode(base)) != recipe["sourceSha256"]:
         raise ValueError("archive_source_changed")
     root.mkdir(parents=True, exist_ok=True)

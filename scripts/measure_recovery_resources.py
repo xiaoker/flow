@@ -49,8 +49,10 @@ def main() -> None:
     control = _read(args.control_response)
     source_requests = _integer(source.get("requestCount"), "sourceRequestCount")
     archive = source.get("provenance", {}).get("contractVersion") == "flow-r2-rolling-source-v1"
+    first = archive and source["provenance"].get("historyMode") == "first-snapshot-v1"
+    archive_reads = 45 if first else 47
     retained = args.retained_archive_run is not None
-    if retained and (not archive or source_requests != 49 or not args.retained_archive_run
+    if retained and (not archive or source_requests != archive_reads + 2 or not args.retained_archive_run
                      or args.retained_archive_run != source.get("collectorRunId")):
         raise ValueError("invalid_retained_archive_measurement")
     source_bundle_bytes = sum(
@@ -73,8 +75,8 @@ def main() -> None:
     totals = {
         "workerRequests": 0 if retained else source_requests,
         "r2ClassA": 0,
-        # 44 exact partitions, one history snapshot and two dated views.
-        "r2ClassB": 47 if archive and not retained else 0,
+        # 44 partitions and one snapshot; only replacements read two dated views.
+        "r2ClassB": archive_reads if archive and not retained else 0,
         # ``r2Bytes`` below is the measured client payload transferred to
         # Worker-backed R2 writes.  The source bundle itself is an Actions
         # artifact and must not be mistaken for R2 storage usage.
@@ -123,7 +125,7 @@ def main() -> None:
     if retained:
         result["measurementBasis"].update(
             workerRequests="stage_metric_requests_only",
-            priorCollector={"runId": args.retained_archive_run, "workerRequests": source_requests, "r2ClassB": 47})
+            priorCollector={"runId": args.retained_archive_run, "workerRequests": source_requests, "r2ClassB": archive_reads})
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False))
