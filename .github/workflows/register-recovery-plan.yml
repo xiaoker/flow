@@ -175,6 +175,33 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify live recovery gate before admission
+        shell: bash
+        env:
+          WORK_DIR: ${{ steps.validate.outputs.work_dir }}
+        run: |
+          set -euo pipefail
+          # Missing ID is rejected only AFTER auth, runtime flag and DB binding checks.
+          # This avoids a database query and also permits idempotent registration.
+          for attempt in 1 2 3; do
+            code="$(curl --silent --show-error --max-time 8 --max-filesize 4096 --request GET \
+              --header "Authorization: Bearer $FLOW_INGEST_API_KEY" \
+              --header "CF-Access-Client-Id: $FLOW_CF_ACCESS_CLIENT_ID" \
+              --header "CF-Access-Client-Secret: $FLOW_CF_ACCESS_CLIENT_SECRET" \
+              --output "$WORK_DIR/gate.json" --write-out '%{http_code}' \
+              "$FLOW_PUBLIC_URL/api/v1/admin/pipeline-window/recovery")"
+            if [[ "$code" == 422 ]] && jq -es '. == [{"error":"invalid_recovery_id"}]' "$WORK_DIR/gate.json" >/dev/null; then
+              echo "Live recovery gate verified (attempt $attempt)"
+              break
+            fi
+            if [[ "$code" == 404 && "$attempt" != 3 ]] && jq -es '. == [{"error":"pipeline_recovery_disabled"}]' "$WORK_DIR/gate.json" >/dev/null; then
+              sleep 10
+              continue
+            fi
+            echo "::error::Recovery gate not verified (HTTP $code); stopping before admission."
+            exit 1
+          done
+
       - name: Check approved account headroom before registration
         env:
           WORK_DIR: ${{ steps.validate.outputs.work_dir }}
