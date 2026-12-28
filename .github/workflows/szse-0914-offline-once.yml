@@ -1,0 +1,36 @@
+name: SZSE offline single-day check
+on:
+  push:
+    branches: [codex/szse-0914-offline-once]
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.repository == 'xiaoker/flow' && github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 33
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+      - name: Validate samples and collect remaining codes serially
+        env:
+          PYTHONPATH: src:.
+        run: |
+          set -eu
+          python3 -m venv .local-env
+          .local-env/bin/pip install -q requests
+          .local-env/bin/python offline0914/run.py
+      - name: Seal local responses
+        if: always()
+        run: |
+          set -euo pipefail
+          test -f capture/budget.json
+          tar -czf - capture | openssl cms -encrypt -binary -aes-256-gcm -outform DER -out sealed.der offline0914/recipient.pem
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        if: always()
+        with:
+          name: encrypted-capture
+          path: sealed.der
+          retention-days: 1
+          if-no-files-found: error
