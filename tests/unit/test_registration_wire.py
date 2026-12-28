@@ -1,4 +1,4 @@
-"""Run only the local, pre-registration validation step, never the network steps."""
+"""Exercise pre-registration steps locally without contacting production."""
 import base64
 import gzip
 import hashlib
@@ -19,6 +19,43 @@ def validate(tmp_path, wire, approved):
                  EXPECTED_ATTEMPT_COUNT="1", EXPECTED_UPDATED_AT="fixture", PREVIOUS_STATE_BASE64="e30=",
                  REASON_CODE="fixture", APPROVAL_REFERENCE="fixture", AUTHORIZED_AT="fixture",
                  EXPIRES_AT="fixture", SUPERSEDES_RECOVERY_ID=""))
+
+
+def test_live_gate_before_admission(tmp_path):
+    workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/register-recovery-plan.yml").read_text()
+    gate = workflow.split("- name: Verify live recovery gate", 1)[1]
+    assert gate.index("Check approved account headroom") < gate.index("Register plan through")
+    step = textwrap.dedent(gate.split("run: |", 1)[1].split("\n      - name:", 1)[0])
+    stub = """
+    sleep() { :; }
+    curl() {
+      [[ "$*" == *"--request GET "* && "$*" != *POST* ]] || return 90
+      echo call >> "$WORK_DIR/calls"
+      if [[ "$MODE" == delayed && "$attempt" == 2 ]]; then
+        echo '{"error":"invalid_recovery_id"}' > "$WORK_DIR/gate.json"
+        echo 422
+      else
+        echo "$BODY" > "$WORK_DIR/gate.json"
+        echo "$CODE"
+      fi
+    }
+    """
+    for code, error, count, success in [
+        ("422", "invalid_recovery_id", 1, True), ("delayed", "pipeline_recovery_disabled", 2, True),
+        ("404", "pipeline_recovery_disabled", 3, False), ("404", "recovery_not_found", 1, False),
+        ("401", "unauthorized", 1, False), ("422", "other", 1, False),
+        ("200", "invalid_recovery_id", 1, False), ("422", None, 1, False),
+    ]:
+        calls = tmp_path / "calls"
+        calls.write_text("")
+        result = subprocess.run(["bash", "-c", stub + step], timeout=5, capture_output=True,
+            env=dict(PATH=os.environ["PATH"], FLOW_PUBLIC_URL="https://fixture.invalid",
+                     FLOW_INGEST_API_KEY="fixture", FLOW_CF_ACCESS_CLIENT_ID="fixture",
+                     FLOW_CF_ACCESS_CLIENT_SECRET="fixture", WORK_DIR=str(tmp_path), MODE=code,
+                     CODE="404" if code == "delayed" else code,
+                     BODY=json.dumps({"error": error}) if error else "<html>"))
+        assert (result.returncode == 0) == success, result.stderr
+        assert len(calls.read_text().splitlines()) == count
 
 
 def test_registration_wire(tmp_path):
