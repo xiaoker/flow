@@ -96,6 +96,10 @@ def test_workflow_new_mode_is_opt_in_and_legacy_mode_stays_isolated():
     value=(Path(__file__).resolve().parents[2]/'.github/workflows/szse-single-archive-staging.yml').read_text()
     assert "if: github.ref == 'refs/heads/main' && github.run_attempt == '1'" in value
     assert "EXACT_SOURCE_MANIFEST: ${{ inputs.exact_source_manifest }}" in value
+    # A colon followed by a space in a plain YAML scalar invalidates the entire workflow.
+    install = value.split("      - name: Install workbook reader", 1)[1].split("      - name:", 1)[0]
+    assert "if: inputs.exact_source_manifest != ''" in install
+    assert "run: |\n          python3 -m pip install --only-binary=:all: openpyxl==" in install
     assert "if: inputs.exact_source_manifest == '' && inputs.verify_only == true" in value
     assert 'FLOW_SZSE_STAGING_GET_URL' in value and 'import_exact_source_bundle.py' in value
 
