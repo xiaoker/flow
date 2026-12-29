@@ -7,6 +7,18 @@ R2, D1, release, or receipt evidence.
 
 ## Current stage
 
+### 2026-12-29：09-14 SZSE 单日归档与 10-21 历史份额（本地预演，未上线）
+
+基于 c2be996，复用深交所 fund_jjgm 当日 JSON 首页与 Excel，不重新采集。基金规模表 1046 行，765 个候选代码命中 733 个；非命中不补零。Excel 单位为份，JSON 为万份，仅用于校验展示精度，不替代原值。无 NAV，不声明金额恢复。原逐代码响应与缓存保留。
+
+正式入口 scripts/recover_szse_etf_history.py：单日无缓存优先整表（已有完整代码范围时 2 次请求），仅明确不支持且有足够显式请求余量才自动转逐代码；--per-code 可显式使用原路径。多日、已有逐代码缓存或父缓存沿用原流程。离线使用 --dates 单日、--output-root 独立目录、--code-overrides 范围、--bulk-files 首页JSON Excel、--bulk-hashes 对应两个 SHA256、--bulk-host 官方域名、--bulk-observed-at 带时区原观测时间。不要把本地文件、凭据或 URL 提交入库。
+
+本地 Flow-Recovery/20260914-20261228：history-import.json SHA256 6169a3e8459f628d66ca27f27aeac5d88025826773aff35190d372b5ad9640bc，exact-manifest.json 为非最终单槽导入。checked21.json：44 个输入，复用 40 节点、重建 2；冷启动 7 个工件一致，逐代码独立对账差异 0。两周基准 09-30，1669 只；一月基准 09-14，1640 只。新归档引用为本地推演，非已登记证据。
+
+下一步：审阅、CI、授权合并。按改动路径不触发 Worker 或迁移；导入工作流仅手动执行。另获授权后核对槽位和有效期，导入并验证原文、索引与 CSV，再按实际引用重建 10-21，历史发布另行授权，不切换最新指针。未执行生产操作，其他阶段及 UNKNOWN 不变。
+
+## Historical handoffs
+
 ### 2026-12-27：10-27 首次历史发布（代码验证中，未发布）
 
 10-29、10-28 已完成历史发布（52055924004、52082952255）。10-27 有 confirmed 快照、44 个索引，无已发布 dashboard；10-28 morning/reconcile 失败且目标为空，不能假设已有目标绑定。用正式恢复计划锁定真实业务日、精确原窗口及版本，不能改写旧行。当前仅离线预演两周 1673、一月 1649，不代表线上验收。
@@ -14,8 +26,6 @@ R2, D1, release, or receipt evidence.
 沿用 archiveRollingSource v1。仅首次发布显式指定 historyMode=first-snapshot-v1，禁止提供 manifest；snapshotSha256 锁定原始字节，sourceSha256 锁定规范化快照，historySha256 锁定 encode({asOf,rows}) 的完整市场历史，仍固定 activeReleaseId、生产构建、日历、44 份 refs、cacheSha256 与原预算上限。读取 47 次（R2 45 次），旧重建仍为 49/47。缺失旧 manifest 不自动转首次。历史写入要求 ABSENT_DASHBOARD_V1 与原 active 同时成立；并发已有版本、快照或市场历史变化均停止重核，不回退到无条件发布。
 
 合并会触发主干 CI、Worker 部署及待迁移检查/应用；本变更无新增迁移。核验部署后按新 SHA 和当前数据库重新准备单日包，确认恢复窗口可合法接管并单独授权；无补采、无最新读取切换。
-
-## Historical handoffs
 
 ### 2026-12-27：10-29 历史看板（仅离线，未发布）
 

@@ -215,6 +215,7 @@ def _request_json(
     params: dict[str, str],
     *,
     budget: RequestBudget | None = None,
+    raw_report: bool = False,
 ) -> Any:
     # The desktop proxy intermittently returns a 503 tunnel error for a burst
     # of Python TLS sessions, while curl's connection reuse/retry path remains
@@ -262,6 +263,8 @@ def _request_json(
         for key, value in params.items():
             command.extend(["--data-urlencode", f"{key}={value}"])
         endpoint = _report_url(host)
+        if raw_report and params["SHOWTYPE"] == "xlsx":
+            endpoint = endpoint.removesuffix("/data")
         command.append(endpoint)
         try:
             # Curl >=8.4 enforces max-filesize while streaming, including when
@@ -269,6 +272,8 @@ def _request_json(
             with tempfile.TemporaryDirectory(prefix="flow-szse-response-") as directory:
                 body_path = Path(directory) / "response.json"
                 command[-1:-1] = ["--max-filesize", str(budget.max_response_bytes), "--output", str(body_path)]
+                if raw_report:
+                    command.insert(1, "-q")
                 result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
                 size = body_path.stat().st_size if body_path.exists() else 0
                 if size > budget.max_response_bytes or result.returncode == 63:
@@ -286,8 +291,15 @@ def _request_json(
             continue
         budget.remaining_seconds()
         if result.returncode != 0:
+            if raw_report:
+                if result.returncode == 22 and re.search(r"returned error: (404|405|501)\b", result.stderr):
+                    raise ConnectionError("SZSE bulk report unsupported")
+                raise RuntimeError(f"SZSE bulk transport failed: curl {result.returncode}")
             failures.append(f"{host}:exit={result.returncode}")
             continue
+        if raw_report:
+            budget.mark_host_success(host)
+            return content
         try:
             payload = json.loads(content)
         except json.JSONDecodeError:
@@ -514,11 +526,44 @@ def _validate_parent_output(parent: Path | None, output: Path) -> None:
             raise ValueError("historical_parent_requires_separate_scoped_output")
 
 
+def _bulk_day(args, budget, day, codes):
+    from trading_desk.szse_bulk import evidence, read_day
+
+    if args.bulk_files:
+        bodies = []
+        for path, expected in zip(args.bulk_files, args.bulk_hashes, strict=True):
+            budget.account_cached_file(path.stat().st_size)
+            if path.stat().st_size > budget.max_response_bytes:
+                raise ValueError("SZSE bulk file too large")
+            body = path.read_bytes()
+            if hashlib.sha256(body).hexdigest() != expected:
+                raise ValueError("SZSE bulk file hash mismatch")
+            bodies.append(body)
+        budget.mark_host_success(args.bulk_host)
+    else:
+        params = dict(CATALOGID="fund_jjgm", TABKEY="tab1", txtDm="", txtStart=day, txtEnd=day)
+        bodies = []
+        for extra in (dict(SHOWTYPE="JSON", loading="first"), dict(SHOWTYPE="xlsx")):
+            try:
+                bodies.append(_request_json(_session(), params | extra, budget=budget, raw_report=True))
+            except ConnectionError:
+                if budget.maximum is None or budget.maximum - budget.request_count < len(codes):
+                    raise
+                return None
+    bundle = evidence(*bodies, codes)
+    return bundle, read_day(bundle, day)
+
+
 def _run_main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dates", nargs="+", required=True)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--code-overrides", type=Path)
+    parser.add_argument("--per-code", action="store_true", help="Use legacy per-fund requests")
+    parser.add_argument("--bulk-files", type=Path, nargs=2, metavar=("PAGE", "XLSX"))
+    parser.add_argument("--bulk-hashes", nargs=2, metavar=("PAGE_SHA256", "XLSX_SHA256"))
+    parser.add_argument("--bulk-observed-at")
+    parser.add_argument("--bulk-host", choices=SZSE_HOSTS)
     parser.add_argument("--parent-cache-root", type=Path)
     parser.add_argument("--parent-cache-index", type=Path,
                         help="Pinned parent contract and exact response hashes; read-only reuse, not a retry grant")
@@ -550,6 +595,12 @@ def _run_main() -> None:
     budget._persist()
 
     overrides = _load_code_overrides(args.code_overrides)
+    pins = (args.bulk_files, args.bulk_hashes, args.bulk_observed_at, args.bulk_host)
+    if any(pins):
+        if (not all(pins) or args.per_code or len(dates) != 1 or len(overrides) < 500
+                or args.parent_cache_root or any(response_root.iterdir())
+                or datetime.fromisoformat(args.bulk_observed_at).tzinfo is None):
+            parser.error("offline bulk requires one date, ETF scope, empty responses and complete pins")
     parent_responses = {}
     if args.parent_cache_root:
         if len(overrides) < 500:
@@ -587,6 +638,12 @@ def _run_main() -> None:
         flush=True,
     )
 
+    bulk = None
+    if len(dates) == 1 and not args.per_code and not responses and not args.parent_cache_root:
+        bulk = _bulk_day(args, budget, start_date, ordered_codes)
+        if bulk:
+            pending_codes = []
+
     def fetch_and_cache(code: str) -> str:
         _, payload = _historical_response(code, start_date, end_date, budget=budget)
         (response_root / f"{code}.json").write_text(
@@ -622,11 +679,11 @@ def _run_main() -> None:
             encoding="utf-8",
         )
         responses[code] = payload
-    if len(responses) != len(ordered_codes):
+    if not bulk and len(responses) != len(ordered_codes):
         missing = sorted(set(ordered_codes) - set(responses))
         raise RuntimeError(f"SZSE history recovery incomplete: {missing[:20]} ({len(missing)} missing)")
 
-    observed_at = _now()
+    observed_at = args.bulk_observed_at or _now()
     transport_host = budget.active_host or (
         "fund.szse.cn" if os.environ.get(SZSE_RESOLVE_ENV, "").strip() else "www.szse.cn"
     )
@@ -639,6 +696,17 @@ def _run_main() -> None:
         raw_rows: list[dict[str, Any]] = []
         for code in ordered_codes:
             budget.remaining_seconds()
+            if bulk:
+                if code not in bulk[1]:
+                    continue
+                name, shares = bulk[1][code]
+                identity = codes[code]
+                rows.append(dict(trade_date=trade_date, market="SZSE", instrument_code=code,
+                    instrument_name=name, etf_type=identity.get("etf_type") or "ETF",
+                    investment_type=identity.get("investment_type") or "", shares=shares,
+                    nav="", nav_date="", date_basis="source_historical_scale_size_date",
+                    source_id="szse", observed_at=observed_at))
+                continue
             payload = responses[code]
             response = payload["response"]
             raw_rows.append(payload)
@@ -684,7 +752,8 @@ def _run_main() -> None:
             "retrievedAt": observed_at,
             "codeCount": len(ordered_codes),
             "matchingRowCount": len(rows),
-            "responses": raw_rows,
+            **({"bulk": bulk[0], "excelEndpoint": transport_report_url.removesuffix("/data")}
+               if bulk else {"responses": raw_rows}),
         }
         raw_content = json.dumps(raw_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         budget.remaining_seconds()
@@ -713,6 +782,7 @@ def _run_main() -> None:
             "date_semantics": "source_historical_scale_size_date",
             "query_range": {"start": start_date, "end": end_date},
             "row_count": len(rows),
+            **({"bytes": len(raw_content)} if bulk else {}),
             "code_count": len(codes_seen),
             "sha256": digest,
             "observed_at": observed_at,

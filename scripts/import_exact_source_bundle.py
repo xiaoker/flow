@@ -83,6 +83,20 @@ def validate_payload(raw, manifest):
         if (len(rows) != slot["rows"] or any(r.get("trade_date") != slot["date"] or r.get("market") != slot["source"].upper() for r in rows)
                 or len({r.get("instrument_code") for r in rows}) != len(rows)):
             raise ValueError("exact_source_rows_mismatch")
+        if slot["source"] == "szse" and source.lstrip().startswith(b"{"):
+            payload = json.loads(source)
+            if isinstance(payload, dict) and "bulk" in payload:
+                from trading_desk.szse_bulk import verified_rows
+                expected = verified_rows(payload, slot["date"])
+                if (artifact.get("dateBasis") != "source_historical_scale_size_date"
+                        or artifact.get("sourceUrl") != payload["endpoint"] or len(expected) != len(rows)
+                        or artifact.get("observedAt") != payload.get("retrievedAt")
+                        or any(row.get("observed_at") != artifact["observedAt"] for row in rows)
+                        or any(row.get("source_id") != "szse" or row.get("nav") or row.get("nav_date")
+                               or row.get("date_basis") != artifact["dateBasis"]
+                               or any(row.get(k) != str(v) for k, v in ref.items() if k != "nav")
+                               for row, ref in zip(rows, expected))):
+                    raise ValueError("exact_source_bulk_rows_mismatch")
     return value
 
 

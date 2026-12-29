@@ -367,6 +367,9 @@ def _expected_szse_historical_etf(content: bytes, trade_date: str) -> pd.DataFra
         raise ValueError("SZSE historical ETF evidence has an invalid source identity")
     if payload.get("requestedDate") != trade_date:
         raise ValueError("SZSE historical ETF evidence date does not match the artifact")
+    if "bulk" in payload:
+        from .szse_bulk import verified_rows
+        return pd.DataFrame(verified_rows(payload, trade_date))
     responses = payload.get("responses")
     if not isinstance(responses, list):
         raise ValueError("SZSE historical ETF evidence responses are missing")
