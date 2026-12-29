@@ -36,6 +36,9 @@ jobs:
       - name: Checkout exact source staging helper
         if: inputs.exact_source_manifest != ''
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+      - name: Install workbook reader for exact archive verification
+        if: inputs.exact_source_manifest != ''
+        run: python3 -m pip install --only-binary=:all: openpyxl==3.1.5 et-xmlfile==2.0.0
       - name: Validate or apply exact source-only staging
         if: inputs.exact_source_manifest != ''
         env:
