@@ -162,6 +162,38 @@ function evidenceReady(s: SharedBudgetState, now: Date) {
       && Number.isFinite(age) && age >= 0 && age <= s.measurementTtlSeconds * 1000;
   });
 }
+// Only Actions has a bounded execution envelope here. Project against the
+// server's UTC calendar month even before reconciliation (the diagnostic GET
+// precedes refresh). Actual admission still requires fresh period evidence.
+function accountHolds(s: SharedBudgetState, now: Date) {
+  const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  const evidence = s.evidence.actionsMinutes;
+  const periodAware = !!s.evidenceContract && evidence.scope === "account"
+    && evidence.basis === "measured" && evidence.precision === "exact"
+    && validPeriod("actionsMinutes", evidence) && Date.parse(evidence.measuredAt!) <= now.getTime();
+  const receipts = Object.values(s.receipts).map(entry => entry.result);
+  let held = zero(), grossHeld = zero();
+  for (const [task, r] of Object.entries(s.reservations)) {
+    if (!["RESERVED", "RUNNING", "UNKNOWN", "OVER_BUDGET"].includes(r.status)) continue;
+    grossHeld = add(grossHeld, r.cost);
+    const minutes = r.cost.actionsMinutes;
+    // Expiry alone does not prove an outcome. Require both immutable receipts
+    // and allow the entire approved runtime to spill past the last start.
+    const matches = (receipt: Record<string, unknown>) => receipt.taskId === task
+      && receipt.expiresAt === r.expiresAt
+      && (receipt.costUpperBound as Partial<Numbers> | undefined)?.actionsMinutes === minutes;
+    const historical = periodAware && r.status === "UNKNOWN" && r.settled === "unknown_outcome"
+      && r.execution?.contract === "flow-budget-task-v2" && task.startsWith("recovery/")
+      && task.endsWith("/flow-budget-task-v2") && canonicalTime(r.expiresAt)
+      && minutes > 0 && r.consumed.actionsMinutes <= minutes && r.authorized.actionsMinutes <= minutes
+      && Date.parse(r.expiresAt) + minutes * 60_000 < start
+      && receipts.some(x => matches(x) && x.status === "RESERVED" && (x.decision === "allow" || x.decision === "warn"))
+      && receipts.some(x => matches(x) && x.status === "UNKNOWN" && x.decision === "unknown_outcome");
+    held = add(held, historical ? { ...r.cost, actionsMinutes: 0 } : r.cost);
+  }
+  return { held, grossHeld, historicalActionsMinutes: grossHeld.actionsMinutes - held.actionsMinutes };
+}
+
 /** Pure server-authoritative transitions; numeric semantics match BudgetLedger. */
 export function transitionSharedBudget(original: SharedBudgetState, task: string, input: Pick<Input, "operation" | "vector" | "outcome">, now: Date) {
   validateState(original);
@@ -177,8 +209,7 @@ export function transitionSharedBudget(original: SharedBudgetState, task: string
     if (!evidenceReady(s, now)) return result("unknown_metrics");
     if (Object.values(s.reservations).some(active => active.status === "OVER_BUDGET")) return result("over_budget");
     if (Object.keys(s.reservations).length >= MAX_RESERVATIONS) fail("budget_reservation_capacity", 409);
-    let held = zero();
-    for (const active of Object.values(s.reservations)) if (["RESERVED", "RUNNING", "UNKNOWN", "OVER_BUDGET"].includes(active.status)) held = add(held, active.cost);
+    const { held } = accountHolds(s, now);
     // In v3 value is explicitly the proved usage UPPER bound, not a point
     // measurement. Subtracting it preserves a conservative remaining LOWER bound.
     const current = Object.fromEntries(DIMENSIONS.map(d => [d, s.evidence[d].value])) as Numbers;
@@ -407,15 +438,14 @@ export async function sharedBudgetRequest(request: Request, runtime: { DB?: DB; 
         state.caps[d] = limits[d] === null || state.caps[d] === null ? null : Math.min(limits[d]!, state.caps[d]!);
       }
       const statuses: Record<string, number> = {};
-      let held = zero();
+      const { held, grossHeld, historicalActionsMinutes } = accountHolds(state, now);
       for (const reservation of Object.values(state.reservations)) {
         statuses[reservation.status] = (statuses[reservation.status] ?? 0) + 1;
-        if (["RESERVED", "RUNNING", "UNKNOWN", "OVER_BUDGET"].includes(reservation.status)) held = add(held, reservation.cost);
       }
       return response({ contract: "flow-budget-diagnostic-v1", initialized: true, revision: row.revision,
         epochDay: state.epochDay, epochMonth: state.epochMonth, evidenceReady: evidenceReady(state, now),
         executionAllowed: false, evidence: state.evidence, caps: state.caps, settled: state.settled, held,
-        reservationStatusCounts: statuses, rowsRead, rowsWritten });
+        grossHeld, historicalActionsMinutes, reservationStatusCounts: statuses, rowsRead, rowsWritten });
     }
     if (request.method === "POST" && input.operation === "account_reconcile") {
       return await reconcileBudgetAccount(input as unknown as AccountReconciliation, db, now, limits, count,
