@@ -22,7 +22,10 @@ function fixture(options = {}) {
       return { results: db.prepare(sql).all(...args), meta: options.unknownMeta ? {} : { rows_read: 1, rows_written: /^(UPDATE|INSERT)/.test(sql) ? 1 : 0 } };
     } }; } };
   } };
-  return { db, sqls, call: (p, token = "test-key", limits = caps) => sharedBudgetRequest(new Request("https://flow.xiaoker.com/api/v1/admin/pipeline-window/budget", {
+  return { db, sqls, diagnostic: () => sharedBudgetRequest(new Request(
+    "https://flow.xiaoker.com/api/v1/admin/pipeline-window/budget?operation=diagnostic_summary",
+    { headers: { Authorization: "Bearer test-key" } }), { DB: adapter, INGEST_API_KEY: "test-key" }, () => options.clock?.() ?? now, caps),
+    call: (p, token = "test-key", limits = caps) => sharedBudgetRequest(new Request("https://flow.xiaoker.com/api/v1/admin/pipeline-window/budget", {
     method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(p) }),
     { DB: adapter, INGEST_API_KEY: "test-key" }, () => options.clock?.() ?? now, limits ?? undefined),
     row: () => db.prepare("SELECT * FROM pipeline_budget_account WHERE scope=?").get(BUDGET_SCOPE) };
@@ -174,6 +177,60 @@ test("wrong periods, rounded labels, stale timestamps and storage GB-months cann
     const p = periodPayload(); mutate(p); assert.notEqual((await f.call({ ...p, dryRun: false })).status, 200);
     assert.equal(f.row(), undefined);
   }
+  f.db.close();
+});
+
+test("historical recovery UNKNOWN is retained but only its closed Actions envelope ages out", async () => {
+  let clock = now;
+  const f = fixture({ clock: () => clock });
+  await f.call({ ...periodPayload(), dryRun: false });
+  const s = JSON.parse(f.row().state_json);
+  const task = "recovery/old/" + "a".repeat(64) + "/daily-market-data:2026-10-13:reconcile:v1/2026-10-12/flow-budget-task-v2";
+  const nums = n => Object.fromEntries(DIMENSIONS.map(d => [d, n]));
+  const r = s.reservations[task] = { cost: nums(20), consumed: nums(3), authorized: nums(7),
+    status: "UNKNOWN", settled: "unknown_outcome", expiresAt: now.toISOString(),
+    execution: { contract: "flow-budget-task-v2", inputSha256: "a".repeat(64), leaseOwner: "test", attemptCount: 2 } };
+  function store() {
+    for (const [key, decision, status] of [["b", "allow", "RESERVED"], ["c", "unknown_outcome", "UNKNOWN"]]) {
+      s.receipts[key.repeat(64)] = { hash: key.repeat(64), result: { taskId: task, decision, status,
+        expiresAt: r.expiresAt, costUpperBound: r.cost } };
+    }
+    f.db.prepare("UPDATE pipeline_budget_account SET state_json=? WHERE scope=?").run(JSON.stringify(s), BUDGET_SCOPE);
+  }
+  store();
+  const summary = async () => (await f.diagnostic()).json();
+  assert.equal((await summary()).held.actionsMinutes, 20);
+  clock = new Date("2026-11-01T00:01:00Z");
+  const next = { ...periodPayload(clock, "2026-10-16T00:00:00.000Z", "2026-11-16T00:00:00.000Z"),
+    dryRun: false, expectedRevision: 0, operationId: "e".repeat(64) };
+  const vector = evidence(); vector.actionsMinutes.value = 9980;
+  const reserve = state => transitionSharedBudget(state, "other", { operation: "reserve", vector }, clock).result.decision;
+  assert.equal(reserve(s), "unknown_metrics");
+  r.expiresAt = "2026-10-31T23:50:00.000Z"; store();
+  assert.equal((await summary()).held.actionsMinutes, 20);
+  r.expiresAt = now.toISOString(); store();
+  const before = f.row();
+  const view = await summary();
+  assert.deepEqual(view.grossHeld, nums(20));
+  assert.deepEqual(view.held, { ...nums(20), actionsMinutes: 0 });
+  assert.equal(view.historicalActionsMinutes, 20);
+  assert.equal(view.reservationStatusCounts.UNKNOWN, 1);
+  assert.deepEqual(f.row(), before);
+  assert.equal((await f.call(next)).status, 200);
+  const refreshed = JSON.parse(f.row().state_json);
+  assert.deepEqual(refreshed.reservations, s.reservations);
+  assert.deepEqual(refreshed.caps, s.caps);
+  assert.equal(reserve(refreshed), "warn");
+  vector.actionsMinutes.value = 9991;
+  assert.equal(reserve(refreshed), "over_budget");
+  vector.actionsMinutes.value = 9980;
+  assert.equal(transitionSharedBudget(refreshed, task, { operation: "authorize_step", vector }, clock).result.decision, "not_authorized");
+  const over = structuredClone(refreshed);
+  over.reservations[task].status = "OVER_BUDGET";
+  assert.equal(reserve(over), "over_budget");
+  assert.deepEqual((await summary()).held, view.held);
+  delete refreshed.receipts["c".repeat(64)];
+  assert.equal(reserve(refreshed), "over_budget");
   f.db.close();
 });
 
